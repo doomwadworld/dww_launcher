@@ -66,6 +66,15 @@ from dww_launcher.ui.map_view import MapViewer, MapWindow
 from dww_launcher.wad import WadError, WadFile
 
 DETAILS_TAB, MAPS_TAB, CONTENTS_TAB = range(3)
+LAYOUT_KEYS = ("main_split", "maps_split", "right_split", "columns", "map_window_split")
+# Default proportions of each divided area (also used by View → Reset Layout).
+DEFAULT_SPLITS = {"main_split": (1, 1), "maps_split": (11, 9), "right_split": (1, 2), "map_window_split": (740, 160)}
+
+
+def split_by_weights(splitter: QSplitter, weights) -> None:
+    """Divide a splitter's current space between its parts in proportion to ``weights``."""
+    total = sum(splitter.sizes()) or sum(weights)
+    splitter.setSizes([max(1, round(total * w / sum(weights))) for w in weights])
 
 COLUMNS = ["Name", "Type", "Levels / Map", "Game / IWAD", "Length", "Size", "Modified"]
 NAME, TYPE, LEVELS, GAME, LENGTH, SIZE, MODIFIED = range(len(COLUMNS))
@@ -304,8 +313,11 @@ class FileBrowser(QWidget):
     layers_changed = Signal(dict)
     detach_requested = Signal()
 
-    def __init__(self, places=None, sprite_iwads=None, parent=None):
+    def __init__(self, places=None, sprite_iwads=None, prefer_submission=None, parent=None):
         super().__init__(parent)
+        # Returns True when double-clicking a submittable file should add it to the submission zip.
+        self._prefer_submission = prefer_submission or (lambda: False)
+        self._map_window_split = QByteArray()  # the pop-out window's divider, kept between openings
         self._places = places or (lambda: [])
         self._sprite_iwads = sprite_iwads or (lambda: [])  # IWAD paths, preferred first
         self._sprite_cache: dict[tuple, SpriteSource] = {}
@@ -476,6 +488,7 @@ class FileBrowser(QWidget):
         split.setStretchFactor(1, 1)
         split.setChildrenCollapsible(False)
         layout.addWidget(split, 1)
+        self._default_columns = self.table.horizontalHeader().saveState()
 
     def stop(self) -> None:
         """Cancel any background scan (call before closing)."""
@@ -651,6 +664,8 @@ class FileBrowser(QWidget):
         path = self.table.item(item.row(), NAME).data(PATH_ROLE)
         if Path(path).is_dir():
             self.set_directory(path)
+        elif submission_kind(path) and self._prefer_submission():
+            self.add_to_submission.emit([path])
         elif ext(path) in DEMO_EXTENSIONS:
             self.play_demo.emit(path)
         elif self._is_iwad(path):
@@ -875,6 +890,8 @@ class FileBrowser(QWidget):
         """Show the current map in its own resizable window (kept in sync with the selection)."""
         if self.map_window is None:
             self.map_window = MapWindow(self.window())
+            if not self._map_window_split.isEmpty():
+                self.map_window.split.restoreState(self._map_window_split)
             self.map_window.viewer.layers_changed.connect(self._on_layers_changed)
             self.map_window.closed.connect(self._on_map_window_closed)
             self.map_window.map_chosen.connect(self._on_window_map_chosen)
@@ -890,6 +907,7 @@ class FileBrowser(QWidget):
         self.map_window.activateWindow()
 
     def _on_map_window_closed(self) -> None:
+        self._map_window_split = self.map_window.split.saveState()
         self.map_window = None
         self.viewer_stack.setCurrentIndex(0)
         sprites = self._current_sprites if self._current_map is not None else None
@@ -909,30 +927,50 @@ class FileBrowser(QWidget):
 
     # -------------------------------------------------------------- persistence
     def save_state(self) -> dict:
-        """Splitter positions and column widths, as hex strings for the settings file."""
-        return {
-            "main_split": self.main_split.saveState().toHex().data().decode(),
-            "maps_split": self.maps_split.saveState().toHex().data().decode(),
-            "right_split": self.right_split.saveState().toHex().data().decode(),
-            "columns": self.table.horizontalHeader().saveState().toHex().data().decode(),
-            "hidden_types": sorted(self.hidden_types()),
-            "wrap": "1" if self.wrap_check.isChecked() else "",
-        }
+        """Layout (dividers, column widths) and filter settings, for the settings file."""
+        return {**self.layout_state(),
+                "hidden_types": sorted(self.hidden_types()),
+                "wrap": "1" if self.wrap_check.isChecked() else ""}
 
-    def restore_state(self, state: dict[str, str]) -> None:
-        if isinstance(state, dict):
-            self.type_filter.set_hidden(normalize_hidden(state.get("hidden_types")))
-            self.wrap_check.setChecked(bool(state.get("wrap")))
+    def layout_state(self) -> dict[str, str]:
+        """Divider positions and column widths, as hex strings."""
+        if self.map_window is not None:
+            self._map_window_split = self.map_window.split.saveState()
+        states = {"main_split": self.main_split.saveState(), "maps_split": self.maps_split.saveState(),
+                  "right_split": self.right_split.saveState(),
+                  "columns": self.table.horizontalHeader().saveState(),
+                  "map_window_split": self._map_window_split}
+        return {k: v.toHex().data().decode() for k, v in states.items() if not v.isEmpty()}
+
+    def restore_state(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        self.type_filter.set_hidden(normalize_hidden(state.get("hidden_types")))
+        self.wrap_check.setChecked(bool(state.get("wrap")))
         targets = {"main_split": self.main_split.restoreState, "maps_split": self.maps_split.restoreState,
                    "right_split": self.right_split.restoreState,
                    "columns": self.table.horizontalHeader().restoreState}
-        for key, restore in targets.items():
-            value = state.get(key) if isinstance(state, dict) else None
-            if isinstance(value, str) and value:
-                try:
-                    restore(QByteArray.fromHex(value.encode()))
-                except (TypeError, ValueError):
-                    pass
+        for key in LAYOUT_KEYS:
+            value = state.get(key)
+            if not (isinstance(value, str) and value):
+                continue
+            data = QByteArray.fromHex(value.encode())
+            if key == "map_window_split":
+                self._map_window_split = data
+                continue
+            try:
+                targets[key](data)
+            except (TypeError, ValueError):
+                pass
+
+    def reset_layout(self) -> None:
+        """Put the dividers and column widths back to how they start out."""
+        for key in ("main_split", "maps_split", "right_split"):
+            split_by_weights(getattr(self, key), DEFAULT_SPLITS[key])
+        self.table.horizontalHeader().restoreState(self._default_columns)
+        self._map_window_split = QByteArray()
+        if self.map_window is not None:
+            split_by_weights(self.map_window.split, DEFAULT_SPLITS["map_window_split"])
 
     def close_map_window(self) -> None:
         if self.map_window is not None:

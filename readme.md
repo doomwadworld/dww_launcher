@@ -42,8 +42,18 @@ playing back and packaging demos.
 - **Profiles** (toolbar): save every setting (except auto-download) as a named profile and load it
   back later: port, IWAD, mods, map, skill, complevel, flags, extra args, demo options and
   folders. Profiles are JSON files in a `profiles` folder inside the config directory.
-- **View** (toolbar): show or hide the **Console Log** under the tabs (Ctrl+L) and the
-  **File Browser** (Ctrl+B). Both are remembered.
+- **View** (toolbar):
+  - Show or hide the **Console Log** under the tabs (Ctrl+L) and the **File Browser** (Ctrl+B).
+    Both are remembered.
+  - **Remember Window Size & Position** (on by default): the window reopens where and how big it
+    was when you closed it (maximized too), as does the detached file browser. If that spot is no
+    longer on a screen, it opens on the current one.
+  - **Remember Layout** (on by default): keeps the positions of every movable divider (console
+    log, Demo Submission columns and boxes, the file browser's width, its table/tabs and map
+    panes, the pop-out map window's list) and the file table's column widths.
+  - **Reset Window Size & Position** and **Reset Layout** put these back to their defaults.
+- **Options → Open Config Folder** opens the folder with the settings file, profiles and
+  spreadsheet data in your file manager.
 - **About** (toolbar): version and links to the YouTube channel, Discord and GitHub.
 - Press **Ctrl+C** in the terminal you started it from to quit (settings are saved).
 
@@ -67,7 +77,8 @@ you left it.
   - Showing a hidden file from elsewhere in the launcher (e.g. **Show in File Browser**) switches
     its extension back on.
 - **Double-click:** a PWAD/PK3/DEH is added to the mods list, an IWAD becomes the IWAD, a demo is
-  played with the current settings, and a folder is opened. Right-click for the same actions on
+  played with the current settings, and a folder is opened. On the Demo Submission tab, files that
+  can be submitted (demos, WADs, text files, images) are added to the files to zip instead. Right-click for the same actions on
   several files at once, plus Copy Path and **Add to Submission Zip** (demos and WADs).
 - **Drag** files from the table onto the mods list (WADs, PK3s and DeHackEd files are taken) or the
   files to zip on the Demo Submission tab (the zip rules apply), or out to other programs.

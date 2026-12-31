@@ -6,8 +6,8 @@ import html
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QRect, QRegularExpression, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFontDatabase, QPalette, QRegularExpressionValidator
+from PySide6.QtCore import QByteArray, QProcess, QRect, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QFontDatabase, QGuiApplication, QPalette, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -50,7 +50,7 @@ from dww_launcher.command import (
     resolve_executable,
 )
 from dww_launcher import __version__
-from dww_launcher.config import Settings
+from dww_launcher.config import Settings, config_path
 from dww_launcher.desktop import open_folder, open_url, process_environment
 from dww_launcher.lmp import DemoError, read_demo
 from dww_launcher.demo import (
@@ -85,7 +85,7 @@ from dww_launcher.submission import (
     text_warnings,
 )
 from dww_launcher.fileinfo import is_mod_file
-from dww_launcher.ui.file_browser import FileBrowser
+from dww_launcher.ui.file_browser import LAYOUT_KEYS, FileBrowser, split_by_weights
 from dww_launcher.wad import WadError, WadInfo, file_date, is_v12_era, map_sort_key, read_wad
 
 WAD_FILTER = "Doom files (*.wad *.WAD *.pk3 *.PK3 *.deh *.DEH *.bex *.BEX);;All files (*)"
@@ -128,6 +128,9 @@ WAD_HINT = ("Only add WADs if the mod needs files it doesn't include itself, e.g
 NO_TEXT_REASON = 'Write something in "Why?", Comments or Notes for DWW first.'
 GITHUB_URL = "https://github.com/doomwadworld/dww_launcher"
 DEFAULT_COMPLEVEL = 3  # Ultimate Doom
+DEFAULT_WINDOW_SIZE = (860, 940)
+# Default proportions of the main window's divided areas (View → Reset Layout).
+DEFAULT_SPLITS = {"central": (4, 1), "submission_columns": (3, 2), "submission_text": (200, 300, 90)}
 BROWSER_WIDTH = 640  # default width of the file browser panel (then remembered)
 MIN_BROWSER_WIDTH = 320
 ENTRY_PLACEHOLDER = "e.g. 12493, https://www.doomworld.com/idgames/levels/doom2/a-c/zzsketch, levels/doom/Ports/a-c/foo"
@@ -267,8 +270,9 @@ class MainWindow(QMainWindow):
         self._setting_complevel = False
 
         self.setWindowTitle("DOOM WAD World Launcher")
-        self.resize(860, 940)
+        self.resize(*DEFAULT_WINDOW_SIZE)
         self._build_ui()
+        self._restore_window_geometry()
         self._restore_state()
         self._refresh()
 
@@ -429,17 +433,17 @@ class MainWindow(QMainWindow):
         root.addWidget(QLabel("Command line:"))
         root.addWidget(self.command_preview)
 
-        launch_row = QHBoxLayout()
+        copy_row = QHBoxLayout()
         copy = QPushButton("Copy command")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.command_preview.toPlainText()))
+        copy_row.addWidget(copy)
+        copy_row.addStretch()
+        root.addLayout(copy_row)
         self.launch_button = QPushButton("Launch")
         self.launch_button.setDefault(True)
-        self.launch_button.setMinimumHeight(36)
+        self.launch_button.setMinimumSize(200, 40)
         self.launch_button.clicked.connect(self._launch)
-        launch_row.addWidget(copy)
-        launch_row.addStretch()
-        launch_row.addWidget(self.launch_button)
-        root.addLayout(launch_row)
+        root.addLayout(self._centered(self.launch_button))
 
         root.addStretch()
 
@@ -453,7 +457,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(game_tab, "Game")
         self.submission_tab = self._build_submission_tab()
         self.tabs.addTab(self.submission_tab, "Demo Submission")
-        central = QSplitter(Qt.Orientation.Vertical)
+        self.central_split = central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(self.tabs)
         central.addWidget(self.log)
         central.setStretchFactor(0, 4)
@@ -493,6 +497,12 @@ class MainWindow(QMainWindow):
             "Don't warn before playing a demo that was recorded with files you haven't loaded")
         self.ignore_demo_warning_action.toggled.connect(self._set_ignore_demo_warning)
         menu.addAction(self.ignore_demo_warning_action)
+        menu.addSeparator()
+        self.config_folder_action = QAction("Open Config Folder", self)
+        self.config_folder_action.setToolTip(
+            f"Show the folder with the settings, profiles and spreadsheet data\n{config_path().parent}")
+        self.config_folder_action.triggered.connect(self.open_config_folder)
+        menu.addAction(self.config_folder_action)
         menu.setToolTipsVisible(True)
         self.options_button = QToolButton()
         self.options_button.setText("Options")
@@ -511,6 +521,24 @@ class MainWindow(QMainWindow):
         self.view_browser_action.setToolTip("Show or hide the file browser (Ctrl+B)")
         self.view_browser_action.toggled.connect(lambda on: self.set_file_browser_visible(on))
         view_menu.addAction(self.view_browser_action)
+        view_menu.addSeparator()
+        self.remember_window_action = QAction("Remember Window Size && Position", self, checkable=True)
+        self.remember_window_action.setToolTip("Reopen the window where and how big it was when you closed it")
+        self.remember_window_action.setChecked(True)
+        view_menu.addAction(self.remember_window_action)
+        self.remember_layout_action = QAction("Remember Layout", self, checkable=True)
+        self.remember_layout_action.setToolTip(
+            "Keep the positions of the movable dividers (and the file browser's width and columns)")
+        self.remember_layout_action.setChecked(True)
+        view_menu.addAction(self.remember_layout_action)
+        view_menu.addSeparator()
+        self.reset_window_action = QAction("Reset Window Size && Position", self)
+        self.reset_window_action.triggered.connect(self.reset_window_geometry)
+        view_menu.addAction(self.reset_window_action)
+        self.reset_layout_action = QAction("Reset Layout", self)
+        self.reset_layout_action.setToolTip("Put the movable dividers back where they start out")
+        self.reset_layout_action.triggered.connect(self.reset_layout)
+        view_menu.addAction(self.reset_layout_action)
         view_menu.setToolTipsVisible(True)
         self.addAction(self.view_log_action)  # the shortcut works while the menu is closed
         self.view_button = QToolButton()
@@ -569,7 +597,7 @@ class MainWindow(QMainWindow):
         self.entry_status.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.entry_status)
 
-        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.submission_text_split = splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.setChildrenCollapsible(False)
 
         hall = QGroupBox("Hall of Fame/Shame")
@@ -691,23 +719,29 @@ class MainWindow(QMainWindow):
         hint.setWordWrap(True)
         hint.setStyleSheet("color: gray;")
         files_layout.addWidget(hint)
-        zip_row = QHBoxLayout()
-        zip_row.addStretch()
         self.create_zip_button = QPushButton("Create Zip File…")
+        self.create_zip_button.setMinimumSize(180, 34)
         self.create_zip_button.clicked.connect(self._create_zip_file)
-        zip_row.addWidget(self.create_zip_button)
-        files_layout.addLayout(zip_row)
+        files_layout.addLayout(self._centered(self.create_zip_button))
         layout.addWidget(files_box, 1)
 
         submit_box = QGroupBox("Submit")
-        submit_layout = QHBoxLayout(submit_box)
+        submit_layout = QVBoxLayout(submit_box)
         self.discord_button = QPushButton("Go to Discord")
+        self.discord_button.setMinimumSize(180, 34)
         self.discord_button.setToolTip(f"Open the DWW Discord server to send your submission\n{DISCORD_URL}")
         self.discord_button.clicked.connect(lambda: open_url(DISCORD_URL))
-        submit_layout.addWidget(self.discord_button)
-        submit_layout.addStretch()
+        submit_layout.addLayout(self._centered(self.discord_button))
         layout.addWidget(submit_box)
         return right
+
+    @staticmethod
+    def _centered(widget) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(widget)
+        row.addStretch()
+        return row
 
     @staticmethod
     def _counter_row(warning: QLabel, counter: QLabel) -> QHBoxLayout:
@@ -753,6 +787,9 @@ class MainWindow(QMainWindow):
         self._select_data(self.iwad_combo, s.last_iwad)
         self.iwad_combo.blockSignals(False)
         self.pwad_list.add_paths(s.last_pwads)
+        self.remember_window_action.setChecked(s.remember_window)
+        self.remember_layout_action.setChecked(s.remember_layout)
+        self._restore_layout(s.layout_state)
         self.file_browser.restore_state(s.file_browser_state)
         self.file_browser.set_layers(s.map_layers)
         self.mod_maps_check.setChecked(s.mod_maps_only)
@@ -784,6 +821,17 @@ class MainWindow(QMainWindow):
         s.log_visible = self.view_log_action.isChecked()
         s.file_browser_floating = self.browser_dock.isFloating()
         s.file_browser_state = self.file_browser.save_state()
+        s.remember_window = self.remember_window_action.isChecked()
+        s.remember_layout = self.remember_layout_action.isChecked()
+        s.window_geometry = self._window_geometry() if s.remember_window else []
+        if not s.remember_window:
+            s.file_browser_float_geometry = []
+        if s.remember_layout:
+            s.layout_state = self._layout_state()
+        else:  # start with the default layout next time
+            s.layout_state = {}
+            s.file_browser_width = BROWSER_WIDTH
+            s.file_browser_state = {k: v for k, v in s.file_browser_state.items() if k not in LAYOUT_KEYS}
         s.map_layers = self.file_browser.layers()
         try:
             s.save()
@@ -1637,9 +1685,101 @@ class MainWindow(QMainWindow):
         self.current_profile = name
         self.setWindowTitle("DOOM WAD World Launcher" + (f" - {name}" if name else ""))
 
+    # ------------------------------------------------------ window & layout
+    def _splits(self) -> dict[str, QSplitter]:
+        return {"central": self.central_split, "submission_columns": self.submission_split,
+                "submission_text": self.submission_text_split}
+
+    def _layout_state(self) -> dict[str, str]:
+        return {k: s.saveState().toHex().data().decode() for k, s in self._splits().items()}
+
+    def _restore_layout(self, state) -> None:
+        if not isinstance(state, dict):
+            return
+        for key, split in self._splits().items():
+            value = state.get(key)
+            if isinstance(value, str) and value:
+                split.restoreState(QByteArray.fromHex(value.encode()))
+
+    def reset_layout(self) -> None:
+        """View → Reset Layout: dividers, file browser width and columns back to their defaults."""
+        for key, split in self._splits().items():
+            split_by_weights(split, DEFAULT_SPLITS[key])
+        self.file_browser.reset_layout()
+        self.settings.file_browser_width = BROWSER_WIDTH
+        if self.browser_dock.isVisible() and not self.browser_dock.isFloating():
+            self._fit_docked_browser()
+
+    def _content_width(self) -> int:
+        """The window's width without the docked file browser."""
+        if self.browser_dock.isVisible() and not self.browser_dock.isFloating():
+            before = getattr(self, "_width_before_browser", None)
+            after = getattr(self, "_width_with_browser", None) or self.width()
+            floor = self.centralWidget().minimumSizeHint().width()  # the window's own hint includes the panel
+            if before:
+                return max(before + self.width() - after, floor)
+            return max(self.width() - self.browser_dock.width(), floor)
+        return self.width()
+
+    def _window_geometry(self) -> list:
+        maximized = self.isMaximized()
+        g = self.normalGeometry() if maximized and self.normalGeometry().isValid() else self.geometry()
+        width = g.width() if maximized else self._content_width()
+        return [g.x(), g.y(), width, g.height(), maximized]
+
+    def _restore_window_geometry(self) -> None:
+        geo = self.settings.window_geometry if self.settings.remember_window else None
+        if not (isinstance(geo, list) and len(geo) == 5 and all(isinstance(v, int) for v in geo[:4])):
+            return
+        x, y, w, h, maximized = geo
+        if w < 200 or h < 200:
+            return
+        rect = QRect(x, y, w, h)
+        screen = QGuiApplication.screenAt(rect.center())
+        if screen is not None:  # only where a screen still is
+            self.setGeometry(self._fit_to(rect, screen.availableGeometry()))
+        else:
+            self.resize(min(w, self.screen().availableGeometry().width()),
+                        min(h, self.screen().availableGeometry().height()))
+        if maximized:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+
+    @staticmethod
+    def _fit_to(rect: QRect, area: QRect) -> QRect:
+        w, h = min(rect.width(), area.width()), min(rect.height(), area.height())
+        x = min(max(rect.x(), area.left()), area.right() + 1 - w)
+        y = min(max(rect.y(), area.top()), area.bottom() + 1 - h)
+        return QRect(x, y, w, h)
+
+    def reset_window_geometry(self) -> None:
+        """View → Reset Window Size & Position: default size, centred on the current screen."""
+        if self.isMaximized() or self.isFullScreen():
+            self.showNormal()
+        area = self.screen().availableGeometry()
+        width, height = DEFAULT_WINDOW_SIZE
+        docked = self.browser_dock.isVisible() and not self.browser_dock.isFloating()
+        if docked:
+            self._width_before_browser = width
+            width += self._browser_panel_width()
+            self._width_with_browser = width
+        rect = QRect(0, 0, width, height)
+        rect.moveCenter(area.center())
+        self.setGeometry(self._fit_to(rect, area))
+        self.settings.file_browser_float_geometry = []
+        if self.browser_dock.isVisible() and self.browser_dock.isFloating():
+            self.browser_dock.resize(self._browser_panel_width(), max(self.height(), 600))
+            QTimer.singleShot(0, self._place_floating_browser)
+
+    def open_config_folder(self) -> None:
+        """Options → Open Config Folder."""
+        folder = config_path().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        self._open_folder(str(folder))
+
     # ---------------------------------------------------------- file browser
     def _build_file_browser(self) -> None:
-        self.file_browser = FileBrowser(places=self._browser_places, sprite_iwads=self._sprite_iwads)
+        self.file_browser = FileBrowser(places=self._browser_places, sprite_iwads=self._sprite_iwads,
+                                        prefer_submission=lambda: self.tabs.currentWidget() is self.submission_tab)
         self.file_browser.add_mods.connect(self._browser_add_mods)
         self.file_browser.use_iwad.connect(self._browser_use_iwad)
         self.file_browser.play_demo.connect(self._browser_play_demo)

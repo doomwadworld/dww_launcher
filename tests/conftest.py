@@ -1,7 +1,13 @@
+import os
 import struct
 from pathlib import Path
 
 import pytest
+
+# Headless Qt with a desktop-sized screen (the offscreen platform's default is 800x600, smaller
+# than the main window), so window size and position tests behave as on a real monitor.
+if os.environ.get("QT_QPA_PLATFORM", "offscreen") == "offscreen":
+    os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={Path(__file__).parent / 'data' / 'offscreen.json'}"
 
 
 def make_wad(path: Path, kind: str, lump_names: list[str]) -> Path:

@@ -426,7 +426,9 @@ def test_browser_adds_to_submission(qapp, sheet_window, tmp_path):
 def test_view_menu(qapp, sheet_window):
     w = sheet_window
     w.show()
-    assert [a.text() for a in w.view_button.menu().actions()] == ["Console Log", "File Browser"]
+    assert [a.text() for a in w.view_button.menu().actions() if not a.isSeparator()] == [
+        "Console Log", "File Browser", "Remember Window Size && Position", "Remember Layout",
+        "Reset Window Size && Position", "Reset Layout"]
     toolbar_texts = [b.text() for b in w.findChildren(QToolButton) if b.text() in ("Options", "View", "Profiles")]
     assert toolbar_texts.index("View") == toolbar_texts.index("Options") + 1
     assert w.log.isVisible()
@@ -1906,3 +1908,151 @@ def test_filters_button_left(qapp, browse_dir):
     assert fb.files_button.geometry().x() < fb.status.geometry().x()
     assert fb.files_button.mapTo(fb, fb.files_button.rect().topLeft()).x() < 20
     fb.stop()
+
+
+def test_buttons_centered(qapp, sheet_window):
+    w = sheet_window
+    w.resize(1200, 900)
+    w.show()
+    for button in (w.launch_button, w.create_zip_button, w.discord_button):
+        w.tabs.setCurrentWidget(w.submission_tab if button is not w.launch_button else w.tabs.widget(0))
+        QApplication.processEvents()
+        parent = button.parentWidget()
+        left = button.geometry().left()
+        right = parent.width() - button.geometry().right()
+        assert abs(left - right) <= 40, (button.text(), left, right)
+        assert button.height() >= 34 and button.width() >= 180
+    # Launch sits below Copy command.
+    copy = next(b for b in w.findChildren(type(w.launch_button)) if b.text() == "Copy command")
+    assert copy.mapTo(w, copy.rect().bottomLeft()).y() < w.launch_button.mapTo(w, w.launch_button.rect().topLeft()).y()
+    w.close()
+
+
+def test_window_geometry_remembered(qapp, tmp_path):
+    s = Settings(demo_dir=str(tmp_path), auto_download=False)
+    w = MainWindow(s)
+    w.show()
+    height = max(700, w.minimumSizeHint().height())
+    w.setGeometry(40, 50, 900, height)
+    QApplication.processEvents()
+    w._save_state()
+    assert s.window_geometry[2:] == [900, height, False]
+    w.close()
+
+    w2 = MainWindow(s)
+    assert (w2.width(), w2.height()) == (900, height)
+    assert (w2.geometry().x(), w2.geometry().y()) == (40, 50)
+    w2.close()
+
+    # Not remembered when switched off: the next window starts at the default size.
+    w3 = MainWindow(s)
+    w3.remember_window_action.setChecked(False)
+    w3._save_state()
+    assert s.window_geometry == [] and s.remember_window is False
+    w4 = MainWindow(s)
+    assert (w4.width(), w4.height()) == (860, 940)
+    assert not w4.remember_window_action.isChecked()
+
+
+def test_window_geometry_excludes_docked_browser(qapp, tmp_path):
+    s = Settings(demo_dir=str(tmp_path), auto_download=False, file_browser_width=500)
+    w = MainWindow(s)
+    w.show()
+    w.resize(900, max(700, w.minimumSizeHint().height()))
+    w.browser_action.setChecked(True)
+    QApplication.processEvents()
+    assert w.width() > 1200
+    w._save_state()
+    assert abs(s.window_geometry[2] - 900) <= 10  # the browser's width is added back when it reopens
+    w.close()
+
+
+def test_layout_remembered_and_reset(qapp, sheet_window, tmp_path):
+    w = sheet_window
+    s = w.settings
+    w.resize(1100, 1150)
+    w.show()
+    w.tabs.setCurrentWidget(w.submission_tab)
+    QApplication.processEvents()
+    w.central_split.setSizes([800, 300])
+    w.submission_split.setSizes([700, 300])
+    w.file_browser.main_split.setSizes([100, 700])
+    central, columns = w.central_split.sizes(), w.submission_split.sizes()
+    assert columns[0] > columns[1]
+    w._save_state()
+    assert set(s.layout_state) == {"central", "submission_columns", "submission_text"}
+    assert "main_split" in s.file_browser_state
+
+    w2 = MainWindow(s)
+    w2.resize(1100, 1150)
+    w2.show()
+    w2.tabs.setCurrentWidget(w2.submission_tab)
+    QApplication.processEvents()
+    assert w2.central_split.sizes() == central and w2.submission_split.sizes() == columns
+
+    w2.reset_layout()
+    a, b = w2.file_browser.main_split.sizes()
+    assert abs(a - b) <= 2  # the browser's table and tabs share the height equally again
+    c, d = w2.submission_split.sizes()
+    assert abs(c / (c + d) - 0.6) < 0.05
+    assert s.file_browser_width == 640
+
+    # Switched off: nothing layout-related is kept, but the file filter is.
+    w2.file_browser.set_hidden_types({".lmp"})
+    w2.remember_layout_action.setChecked(False)
+    w2._save_state()
+    assert s.layout_state == {} and s.remember_layout is False
+    assert not set(s.file_browser_state) & {"main_split", "maps_split", "right_split", "columns"}
+    assert s.file_browser_state["hidden_types"] == [".lmp"]
+    w2.close()
+
+
+def test_reset_window_geometry(qapp, tmp_path):
+    w = MainWindow(Settings(demo_dir=str(tmp_path), auto_download=False))
+    w.show()
+    w.setGeometry(10, 10, 500, 400)
+    w.reset_window_geometry()
+    QApplication.processEvents()
+    assert (w.width(), w.height()) == (860, max(940, w.minimumSizeHint().height()))
+    center = w.geometry().center()
+    area = w.screen().availableGeometry()
+    assert abs(center.x() - area.center().x()) <= 2
+    w.close()
+
+
+def test_open_config_folder(qapp, tmp_path, monkeypatch):
+    import dww_launcher.ui.main_window as mw
+
+    opened = []
+    monkeypatch.setattr(mw, "open_folder", lambda p: opened.append(str(p)) or True)
+    monkeypatch.setattr(mw, "config_path", lambda: tmp_path / "cfg" / "settings.json")
+    w = MainWindow(Settings(demo_dir=str(tmp_path), auto_download=False))
+    actions = [a.text() for a in w.options_button.menu().actions()]
+    assert "Open Config Folder" in actions
+    w.config_folder_action.trigger()
+    assert opened == [str(tmp_path / "cfg")] and (tmp_path / "cfg").is_dir()
+
+
+def test_double_click_adds_to_zip_on_submission_tab(qapp, sheet_window, tmp_path):
+    w = sheet_window
+    for name in ("run.lmp", "patch.deh"):
+        (tmp_path / name).write_bytes(b"x")
+    fb = w.file_browser
+    assert fb.set_directory(tmp_path)
+    wait_for_scan(fb)
+    played, mods = [], []
+    fb.play_demo.disconnect()
+    fb.play_demo.connect(played.append)
+    fb.add_mods.disconnect()
+    fb.add_mods.connect(mods.extend)
+
+    def double_click(name):
+        fb._on_double_click(fb._rows[str(tmp_path / name)])
+
+    double_click("run.lmp")  # Game tab: plays
+    assert played == [str(tmp_path / "run.lmp")] and w.submission_files() == []
+    w.tabs.setCurrentWidget(w.submission_tab)
+    double_click("run.lmp")  # Demo Submission tab: added to the zip
+    assert w.submission_files() == [str(tmp_path / "run.lmp")] and len(played) == 1
+    double_click("patch.deh")  # not submittable: the usual action
+    assert mods == [str(tmp_path / "patch.deh")] and len(w.submission_files()) == 1
