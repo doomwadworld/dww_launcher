@@ -1284,7 +1284,7 @@ def test_browser_size_layout_and_layers_persist(qapp, browse_dir, tmp_path, monk
     w.show()
     w.browser_action.setChecked(True)
     qapp.processEvents()
-    assert requested == [410]  # opens at the remembered width
+    assert requested and set(requested) == {410}  # opens at the remembered width
 
     w.file_browser.main_split.setSizes([100, 300])
     viewer = w.file_browser.viewer
@@ -2075,3 +2075,30 @@ def test_reset_window_geometry_centres_when_minimum_is_larger(qapp, tmp_path):
     assert w.width() >= 1100
     assert abs(w.geometry().center().x() - area.center().x()) <= 2
     w.close()
+
+
+def test_docked_browser_width_and_window_round_trip(qapp, tmp_path):
+    s = Settings(demo_dir=str(tmp_path), auto_download=False, file_browser_visible=True, file_browser_width=700)
+    w = MainWindow(s)
+    w.show()
+    hint = w.centralWidget().minimumSizeHint().width()
+    w.resize(hint + 700 + 300, max(1000, w.minimumSizeHint().height()))
+    QApplication.processEvents()
+    w._refit_docked_browser()
+    QApplication.processEvents()
+    assert abs(w.browser_dock.width() - 700) <= 2
+    # Drag the divider between the main area and the panel: the panel gets narrower.
+    w.resizeDocks([w.browser_dock], [500], Qt.Orientation.Horizontal)
+    QApplication.processEvents()
+    window_width, panel = w.width(), w.browser_dock.width()
+    w.close()
+    assert s.file_browser_width == panel and abs(panel - 500) <= 2
+
+    w2 = MainWindow(s)
+    w2.show()
+    QApplication.processEvents()
+    w2._refit_docked_browser()  # what the timers after the first show do
+    QApplication.processEvents()
+    assert w2.browser_dock.width() == panel
+    assert abs(w2.width() - window_width) <= 2  # the main area keeps the width it had
+    w2.close()

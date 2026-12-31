@@ -838,6 +838,19 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self._log(f"Could not save settings: {exc}")
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_shown_once", False):
+            self._shown_once = True
+            # The docked browser's width was set before the window existed on screen; the window
+            # manager's placing (or maximizing) can squeeze it. Apply it again once that's done.
+            for delay in (0, 300):
+                QTimer.singleShot(delay, self._refit_docked_browser)
+
+    def _refit_docked_browser(self) -> None:
+        if self.browser_dock.isVisible() and not self.browser_dock.isFloating():
+            self._fit_docked_browser()
+
     def closeEvent(self, event):
         self._save_state()
         self.file_browser.stop()
@@ -1713,11 +1726,9 @@ class MainWindow(QMainWindow):
     def _content_width(self) -> int:
         """The window's width without the docked file browser."""
         if self.browser_dock.isVisible() and not self.browser_dock.isFloating():
-            before = getattr(self, "_width_before_browser", None)
-            after = getattr(self, "_width_with_browser", None) or self.width()
+            # The panel's width is added back when it reopens, so this round-trips exactly, also
+            # after the divider between the two has been dragged.
             floor = self.centralWidget().minimumSizeHint().width()  # the window's own hint includes the panel
-            if before:
-                return max(before + self.width() - after, floor)
             return max(self.width() - self.browser_dock.width(), floor)
         return self.width()
 
