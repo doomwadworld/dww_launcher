@@ -6,6 +6,10 @@ playing back and packaging demos.
 
 > Status: early prototype.
 
+![DWW Launcher: the Game tab with a source port, IWAD and mods set up for demo recording, and the file browser previewing a map from the selected mod](docs/screenshot.png)
+
+<sub>Shown with [Freedoom](https://freedoom.github.io/) as the IWAD; the mod is built from Freedoom maps.</sub>
+
 ## Features (prototype)
 
 - Keep a list of source ports and IWADs. macOS `.app` bundles are supported.
@@ -38,6 +42,8 @@ playing back and packaging demos.
 - **Profiles** (toolbar): save every setting (except auto-download) as a named profile and load it
   back later: port, IWAD, mods, map, skill, complevel, flags, extra args, demo options and
   folders. Profiles are JSON files in a `profiles` folder inside the config directory.
+- **View** (toolbar): show or hide the **Console Log** under the tabs (Ctrl+L) and the
+  **File Browser** (Ctrl+B). Both are remembered.
 - **About** (toolbar): version and links to the YouTube channel, Discord and GitHub.
 - Press **Ctrl+C** in the terminal you started it from to quit (settings are saved).
 
@@ -52,7 +58,7 @@ you left it.
   demo length, size and date. Click a heading to sort.
 - **Double-click:** a PWAD/PK3/DEH is added to the mods list, an IWAD becomes the IWAD, a demo is
   played with the current settings, and a folder is opened. Right-click for the same actions on
-  several files at once, plus Copy Path.
+  several files at once, plus Copy Path and **Add to Submission Zip** (demos and WADs).
 - **Details tab:** file properties (size, dates, permissions) plus Doom details:
   - WADs: type, game, lumps, levels, map formats, sprite/flat/patch/music/sound counts, and
     notable lumps such as DEHACKED, UMAPINFO, MAPINFO, DECORATE and ZSCRIPT.
@@ -111,8 +117,12 @@ you left it.
   5000-character description limit and its ban on angle brackets.
 - **Notes for DWW:** notes for the channel owner. They go into the text file but not the video
   description, so they don't count towards the limit.
+The tab has two columns: the entry, Hall of Fame/Shame, Comments and Notes for DWW on the left,
+and the text file and the files to zip on the right.
+
 - **Create Text File** writes `[zip file name].txt` to the text file folder, which can follow
-  the demo folder or be set separately. Each section starts with a label:
+  the demo folder or be set separately, and adds it to the files to zip (replacing any other text
+  file there). Each section starts with a label:
 
   ```
   Entry: 12493 | levels/doom2/v-z/zzsketch
@@ -123,7 +133,14 @@ you left it.
   ```
 
   The Why, Comments and DWW Notes lines appear only when filled in.
-- **Create Zip File…** zips the chosen demos together with that text file as `[zip file name].zip`.
+- **Files to Zip:** the files that go into the submission. Add them with **Add Files…** (the file
+  picker shows all files by default), by dropping them on the list, or from the file browser's
+  right-click menu. Allowed: demos (`.lmp`), WADs (`.wad`, `.pwd`, `.pk3`), one text file (`.txt`)
+  and one image for a custom YouTube thumbnail (`.png`, `.jpg`, `.gif`, `.bmp`, `.webp`). Other
+  files, a second text file or image, and duplicate file names are refused with a note under the
+  list.
+- **Create Zip File…** asks where to save the zip (named after the entry, or the demos) and zips
+  the listed files. It needs at least one demo in the list.
 
 ### Spreadsheet data
 
@@ -211,5 +228,6 @@ src/dww_launcher/
 packaging/            PyInstaller spec and entry point
 scripts/make_icons.py regenerates the icon files from resources/icon_source.png
 .github/workflows/    CI: tests on all platforms, builds executables, publishes releases
+docs/                 README screenshot
 tests/                test suite (tests/data/demos: real demo files, see its README)
 ```

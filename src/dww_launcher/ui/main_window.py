@@ -73,11 +73,14 @@ from dww_launcher.sheet_download import SheetDownloader
 from dww_launcher.sheets import download_due, load_sheets, parse_timestamp, save_sheets, sheets_dir
 from dww_launcher.submission import (
     COMMENT_LIMIT,
+    KIND_LABELS,
     Lookup,
     create_submission_zip,
     ensure_suffix,
     identifier_line,
     lookup,
+    submission_kind,
+    submission_refusal,
     submission_text,
     text_warnings,
 )
@@ -87,6 +90,8 @@ from dww_launcher.wad import WadError, WadInfo, file_date, is_v12_era, map_sort_
 WAD_FILTER = "Doom files (*.wad *.WAD *.pk3 *.PK3 *.deh *.DEH *.bex *.BEX);;All files (*)"
 IWAD_FILTER = "IWAD files (*.wad *.WAD);;All files (*)"
 DEMO_FILTER = "Doom demos (*.lmp *.LMP);;All files (*)"
+SUBMISSION_FILTER = ("All files (*);;Submission files (*.lmp *.txt *.wad *.pwd *.pk3 *.png *.jpg *.jpeg *.gif "
+                     "*.bmp *.webp *.LMP *.TXT *.WAD *.PWD *.PK3 *.PNG *.JPG *.JPEG *.GIF *.BMP *.WEBP)")
 
 SEQUENCE_TOOLTIP = (
     "When a mod with more than one level is loaded, name demos <mod>_1, <mod>_2, <mod>_3, ...\n"
@@ -105,8 +110,13 @@ AUTO_DOWNLOAD_PROMPT = (
     "once every 12 hours.\n\nYou can change this later under Options → Auto-Download Spreadsheet Data."
     "\n\nTurn on automatic downloads?"
 )
-ZIP_TOOLTIP = "Choose demos and zip them together with the text file"
-TXT_TOOLTIP = "Write the text file to the demo folder"
+ZIP_TOOLTIP = "Zip the files in the list and choose where to save the zip file"
+TXT_TOOLTIP = "Write the text file to the text file folder and add it to the files to zip"
+SUBMISSION_FILES_TOOLTIP = (
+    "Files that go into the submission zip:\n"
+    "- at least one demo (.lmp)\n"
+    "- optionally the text file (one), a custom YouTube thumbnail image (one), and WADs\n"
+    "Drop files here, use Add Files…, or right-click files in the file browser.")
 YOUTUBE_URL = "https://www.youtube.com/@DOOMWADWorld"
 DISCORD_URL = "https://discord.com/invite/aUsWnqaePy"
 GITHUB_URL = "https://github.com/doomwadworld/dww_launcher"
@@ -193,6 +203,26 @@ class PwadList(QListWidget):
             event.acceptProposedAction()
         else:
             super().dropEvent(event)
+
+
+class SubmissionFileList(PwadList):
+    """The files to zip for a submission. Additions are checked by the main window."""
+
+    requested = Signal(list)  # paths dropped onto the list
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+
+    def add_paths(self, paths) -> None:
+        self.requested.emit([p for p in paths if p])
+
+    def insert_path(self, path: str) -> None:
+        kind = submission_kind(path)
+        item = QListWidgetItem(f"{Path(path).name}   ({KIND_LABELS.get(kind, '?')})")
+        item.setData(Qt.ItemDataRole.UserRole, path)
+        item.setToolTip(path)
+        self.addItem(item)
 
 
 class MainWindow(QMainWindow):
@@ -403,7 +433,8 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(game_tab, "Game")
-        self.tabs.addTab(self._build_submission_tab(), "Demo Submission")
+        self.submission_tab = self._build_submission_tab()
+        self.tabs.addTab(self.submission_tab, "Demo Submission")
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(self.tabs)
         central.addWidget(self.log)
@@ -451,6 +482,25 @@ class MainWindow(QMainWindow):
         self.options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         toolbar.addWidget(self.options_button)
 
+        view_menu = QMenu(self)
+        self.view_log_action = QAction("Console Log", self, checkable=True)
+        self.view_log_action.setShortcut("Ctrl+L")
+        self.view_log_action.setToolTip("Show or hide the source port output at the bottom (Ctrl+L)")
+        self.view_log_action.setChecked(True)
+        self.view_log_action.toggled.connect(self.set_log_visible)
+        view_menu.addAction(self.view_log_action)
+        self.view_browser_action = QAction("File Browser", self, checkable=True)
+        self.view_browser_action.setToolTip("Show or hide the file browser (Ctrl+B)")
+        self.view_browser_action.toggled.connect(lambda on: self.set_file_browser_visible(on))
+        view_menu.addAction(self.view_browser_action)
+        view_menu.setToolTipsVisible(True)
+        self.addAction(self.view_log_action)  # the shortcut works while the menu is closed
+        self.view_button = QToolButton()
+        self.view_button.setText("View")
+        self.view_button.setMenu(view_menu)
+        self.view_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        toolbar.addWidget(self.view_button)
+
         self.profiles_menu = QMenu(self)
         self.profiles_menu.aboutToShow.connect(self._rebuild_profiles_menu)
         self.profiles_button = QToolButton()
@@ -471,11 +521,18 @@ class MainWindow(QMainWindow):
         self.browser_action.setShortcut("Ctrl+B")
         self.browser_action.setToolTip("Show or hide the file browser (Ctrl+B)")
         self.browser_action.toggled.connect(self.set_file_browser_visible)
+        self.browser_action.toggled.connect(self.view_browser_action.setChecked)
         toolbar.addAction(self.browser_action)
 
     def _build_submission_tab(self) -> QWidget:
         tab = QWidget()
-        layout = QVBoxLayout(tab)
+        tab_layout = QHBoxLayout(tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        self.submission_split = columns = QSplitter(Qt.Orientation.Horizontal)
+        columns.setChildrenCollapsible(False)
+        tab_layout.addWidget(columns)
+        left = QWidget()
+        layout = QVBoxLayout(left)
 
         layout.addWidget(QLabel("Spreadsheet ID, Doomworld URL, or idgames Path:"))
         self.entry_edit = QLineEdit()
@@ -538,41 +595,90 @@ class MainWindow(QMainWindow):
         splitter.setSizes([200, 300, 90])
         layout.addWidget(splitter, 1)
 
-        folder_row = QHBoxLayout()
-        folder_row.addWidget(QLabel("Text file folder:"))
-        self.txt_dir_edit = QLineEdit()
-        self.txt_dir_edit.setReadOnly(True)
-        folder_row.addWidget(self.txt_dir_edit, 1)
-        self.txt_dir_change = QPushButton("Change…")
-        self.txt_dir_change.clicked.connect(self._choose_txt_dir)
-        folder_row.addWidget(self.txt_dir_change)
-        txt_dir_open = QPushButton("Open")
-        txt_dir_open.clicked.connect(lambda: self._open_folder(self.txt_dir_edit.text()))
-        folder_row.addWidget(txt_dir_open)
-        self.txt_same_check = QCheckBox("Same as demo folder")
-        self.txt_same_check.setToolTip("Always save the text file in the demo folder (Game tab)")
-        self.txt_same_check.toggled.connect(self._on_txt_same_toggled)
-        folder_row.addWidget(self.txt_same_check)
-        layout.addLayout(folder_row)
-
-        buttons = QHBoxLayout()
-        buttons.addWidget(QLabel("Text file:"))
-        self.txt_name_edit = QLineEdit()
-        self.txt_name_edit.setPlaceholderText("[zip file name].txt")
-        buttons.addWidget(self.txt_name_edit, 1)
-        self.create_txt_button = QPushButton("Create Text File")
-        self.create_txt_button.clicked.connect(self._create_text_file)
-        self.create_zip_button = QPushButton("Create Zip File…")
-        self.create_zip_button.clicked.connect(self._create_zip_file)
-        buttons.addWidget(self.create_txt_button)
-        buttons.addWidget(self.create_zip_button)
-        layout.addLayout(buttons)
+        columns.addWidget(left)
+        columns.addWidget(self._build_submission_files())
+        columns.setStretchFactor(0, 3)
+        columns.setStretchFactor(1, 2)
 
         for widget in (self.hof_check, self.hos_check):
             widget.toggled.connect(self._update_submission_state)
         for edit in (self.why_edit, self.comments_edit):
             edit.textChanged.connect(self._update_submission_state)
         return tab
+
+    def _build_submission_files(self) -> QWidget:
+        """Right side of the Demo Submission tab: the text file and the files to zip."""
+        right = QWidget()
+        layout = QVBoxLayout(right)
+
+        text_box = QGroupBox("Text File")
+        text_layout = QVBoxLayout(text_box)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(QLabel("Folder:"))
+        self.txt_dir_edit = QLineEdit()
+        self.txt_dir_edit.setReadOnly(True)
+        folder_row.addWidget(self.txt_dir_edit, 1)
+        text_layout.addLayout(folder_row)
+        folder_buttons = QHBoxLayout()
+        self.txt_same_check = QCheckBox("Same as demo folder")
+        self.txt_same_check.setToolTip("Always save the text file in the demo folder (Game tab)")
+        self.txt_same_check.toggled.connect(self._on_txt_same_toggled)
+        folder_buttons.addWidget(self.txt_same_check)
+        folder_buttons.addStretch()
+        self.txt_dir_change = QPushButton("Change…")
+        self.txt_dir_change.clicked.connect(self._choose_txt_dir)
+        folder_buttons.addWidget(self.txt_dir_change)
+        txt_dir_open = QPushButton("Open")
+        txt_dir_open.clicked.connect(lambda: self._open_folder(self.txt_dir_edit.text()))
+        folder_buttons.addWidget(txt_dir_open)
+        text_layout.addLayout(folder_buttons)
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("Name:"))
+        self.txt_name_edit = QLineEdit()
+        self.txt_name_edit.setPlaceholderText("[zip file name].txt")
+        name_row.addWidget(self.txt_name_edit, 1)
+        self.create_txt_button = QPushButton("Create Text File")
+        self.create_txt_button.clicked.connect(self._create_text_file)
+        name_row.addWidget(self.create_txt_button)
+        text_layout.addLayout(name_row)
+        layout.addWidget(text_box)
+
+        files_box = QGroupBox("Files to Zip")
+        files_layout = QVBoxLayout(files_box)
+        self.zip_list = SubmissionFileList()
+        self.zip_list.setToolTip(SUBMISSION_FILES_TOOLTIP)
+        self.zip_list.requested.connect(self.add_submission_files)
+        self.zip_list.customContextMenuRequested.connect(self._zip_list_context_menu)
+        list_buttons = QVBoxLayout()
+        for text, slot in (("Add Files…", self._choose_submission_files),
+                           ("Remove", self._remove_submission_files),
+                           ("Clear", self._clear_submission_files)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            list_buttons.addWidget(b)
+        list_buttons.addStretch()
+        list_row = QHBoxLayout()
+        list_row.addWidget(self.zip_list, 1)
+        list_row.addLayout(list_buttons)
+        files_layout.addLayout(list_row, 1)
+        self.zip_status = QLabel()
+        self.zip_status.setWordWrap(True)
+        self.zip_status.setStyleSheet("color: #c0392b;")
+        self.zip_status.hide()
+        files_layout.addWidget(self.zip_status)
+        hint = QLabel("At least one demo is required. Optional: the text file, one image for a custom "
+                      "YouTube thumbnail, and WADs.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: gray;")
+        files_layout.addWidget(hint)
+        zip_row = QHBoxLayout()
+        zip_row.addStretch()
+        self.create_zip_button = QPushButton("Create Zip File…")
+        self.create_zip_button.clicked.connect(self._create_zip_file)
+        zip_row.addWidget(self.create_zip_button)
+        files_layout.addLayout(zip_row)
+        layout.addWidget(files_box, 1)
+        return right
 
     @staticmethod
     def _counter_row(warning: QLabel, counter: QLabel) -> QHBoxLayout:
@@ -624,6 +730,7 @@ class MainWindow(QMainWindow):
         self.ignore_demo_warning_action.blockSignals(True)
         self.ignore_demo_warning_action.setChecked(s.ignore_demo_file_warning)
         self.ignore_demo_warning_action.blockSignals(False)
+        self.set_log_visible(s.log_visible)
         if s.file_browser_visible:
             self.browser_action.setChecked(True)
 
@@ -645,6 +752,7 @@ class MainWindow(QMainWindow):
             else self.browser_action.isChecked()
         self._remember_browser_width()
         s.mod_maps_only = self.mod_maps_check.isChecked()
+        s.log_visible = self.view_log_action.isChecked()
         s.file_browser_floating = self.browser_dock.isFloating()
         s.file_browser_state = self.file_browser.save_state()
         s.map_layers = self.file_browser.layers()
@@ -1225,9 +1333,13 @@ class MainWindow(QMainWindow):
             reasons.append(f'{self._hall()} is checked: explain why in the "Why?" box.')
         if self._lookup.blocked:
             reasons.append(self._lookup.message)
-        for button, default in ((self.create_zip_button, ZIP_TOOLTIP), (self.create_txt_button, TXT_TOOLTIP)):
-            button.setEnabled(not reasons)
-            button.setToolTip("\n".join(reasons) if reasons else default)
+        zip_reasons = list(reasons)
+        if not any(submission_kind(p) == "demo" for p in self.submission_files()):
+            zip_reasons.append("Add at least one demo (.lmp) file to the files to zip.")
+        for button, why_not, default in ((self.create_zip_button, zip_reasons, ZIP_TOOLTIP),
+                                         (self.create_txt_button, reasons, TXT_TOOLTIP)):
+            button.setEnabled(not why_not)
+            button.setToolTip("\n".join(why_not) if why_not else default)
 
     def _submission_text(self) -> str:
         return submission_text(identifier_line(self.entry_edit.text(), self._lookup), self._hall(),
@@ -1238,7 +1350,7 @@ class MainWindow(QMainWindow):
         return ensure_suffix(self.txt_name_edit.text().strip() or fallback, ".txt")
 
     def _create_text_file(self) -> None:
-        name = self._txt_name("comments")
+        name = self._txt_name(self._zip_base_name())
         target = Path(self.txt_dir_edit.text() or self.demo_dir_edit.text()) / name
         if target.exists() and QMessageBox.question(
                 self, "Overwrite?", f"{name} already exists. Overwrite it?") != QMessageBox.StandardButton.Yes:
@@ -1250,27 +1362,96 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Could not write file", str(exc))
             return
         self._log(f"Wrote {target}")
+        self._set_submission_text_file(target)
 
-    def _create_zip_file(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Choose demo(s) for this submission", self.demo_dir_edit.text(), DEMO_FILTER)
+    # Files to zip -------------------------------------------------------
+    def submission_files(self) -> list[str]:
+        return self.zip_list.paths()
+
+    def add_submission_files(self, paths) -> list[str]:
+        """Add files to the zip list; returns the ones added. Refusals are shown under the list."""
+        added, problems = [], []
+        for p in paths:
+            reason = submission_refusal(self.submission_files(), p)
+            if reason:
+                problems.append(reason)
+            else:
+                self.zip_list.insert_path(str(p))
+                added.append(str(p))
+        self._show_zip_problems(problems)
+        self._update_submission_state()
+        return added
+
+    def _show_zip_problems(self, problems: list[str]) -> None:
+        self.zip_status.setText("\n".join(problems))
+        self.zip_status.setVisible(bool(problems))
+
+    def _choose_submission_files(self) -> None:
+        start = self.txt_dir_edit.text() or self.demo_dir_edit.text()
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add files to the submission", start, SUBMISSION_FILTER)
+        if paths:
+            self.add_submission_files(paths)
+
+    def _remove_submission_files(self) -> None:
+        for item in self.zip_list.selectedItems():
+            self.zip_list.takeItem(self.zip_list.row(item))
+        self._show_zip_problems([])
+        self._update_submission_state()
+
+    def _clear_submission_files(self) -> None:
+        self.zip_list.clear()
+        self._show_zip_problems([])
+        self._update_submission_state()
+
+    def _zip_list_context_menu(self, pos) -> None:
+        item = self.zip_list.itemAt(pos)
+        if item is not None and not item.isSelected():
+            self.zip_list.clearSelection()
+            item.setSelected(True)
+        paths = [i.data(Qt.ItemDataRole.UserRole) for i in self.zip_list.selectedItems()]
         if not paths:
             return
-        demos = [Path(p) for p in paths]
-        entry = self._lookup.entry
-        base = entry.zip_name if entry else default_package_name(demos)
+        menu = QMenu(self)
+        if len(paths) == 1:
+            menu.addAction("Show in File Browser", lambda: self.reveal_in_browser(paths[0]))
+            menu.addAction("Open Containing Folder", lambda: self._open_folder(str(Path(paths[0]).parent)))
+            menu.addSeparator()
+        menu.addAction("Copy Path" if len(paths) == 1 else "Copy Paths",
+                       lambda: QApplication.clipboard().setText("\n".join(paths)))
+        menu.addAction("Remove" if len(paths) == 1 else f"Remove ({len(paths)})", self._remove_submission_files)
+        menu.exec(self.zip_list.viewport().mapToGlobal(pos))
+
+    def _set_submission_text_file(self, path: Path) -> None:
+        """Put the generated text file in the zip list, in place of any other text file."""
+        for i in reversed(range(self.zip_list.count())):
+            if submission_kind(self.zip_list.item(i).data(Qt.ItemDataRole.UserRole)) == "text":
+                self.zip_list.takeItem(i)
+        self.add_submission_files([str(path)])
+
+    def _zip_base_name(self) -> str:
+        if self._lookup.entry:
+            return self._lookup.entry.zip_name
+        demos = [Path(p) for p in self.submission_files() if submission_kind(p) == "demo"]
+        return default_package_name(demos) if demos else "submission"
+
+    def _create_zip_file(self) -> None:
+        files = self.submission_files()
+        if not any(submission_kind(p) == "demo" for p in files):
+            self._show_zip_problems(["Add at least one demo (.lmp) file to the list."])
+            return
+        folder = self.txt_dir_edit.text() or self.demo_dir_edit.text()
         out, _ = QFileDialog.getSaveFileName(
-            self, "Save submission zip", str(Path(self.demo_dir_edit.text()) / f"{base}.zip"),
+            self, "Save submission zip", str(Path(folder) / f"{self._zip_base_name()}.zip"),
             "Zip archive (*.zip)")
         if not out:
             return
-        txt_name = self._txt_name(base)
+        out = ensure_suffix(out, ".zip")
         try:
-            result = create_submission_zip(demos, txt_name, self._submission_text(), out)
+            result = create_submission_zip(files, out)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not create zip", str(exc))
             return
-        self._log(f"Created {result} ({len(demos)} demo(s) + {txt_name})")
+        self._log(f"Created {result} ({len(files)} file(s))")
 
     # -------------------------------------------------------------- profiles
     def capture_profile(self) -> Profile:
@@ -1425,6 +1606,7 @@ class MainWindow(QMainWindow):
         self.file_browser.add_mods.connect(self._browser_add_mods)
         self.file_browser.use_iwad.connect(self._browser_use_iwad)
         self.file_browser.play_demo.connect(self._browser_play_demo)
+        self.file_browser.add_to_submission.connect(self._browser_add_to_submission)
         self.browser_dock = _BrowserDock("File Browser", self)
         self.browser_dock.setObjectName("FileBrowserDock")
         self.browser_dock.setWidget(self.file_browser)
@@ -1437,6 +1619,10 @@ class MainWindow(QMainWindow):
         self.file_browser.detach_requested.connect(self.toggle_browser_detached)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.browser_dock)
         self.browser_dock.hide()
+
+    def _browser_add_to_submission(self, paths: list[str]) -> None:
+        self.add_submission_files(paths)
+        self.tabs.setCurrentIndex(self.tabs.indexOf(self.submission_tab))
 
     def _sprite_iwads(self) -> list[str]:
         """IWADs to take thing sprites from: the selected one first, then the others."""
@@ -1455,6 +1641,13 @@ class MainWindow(QMainWindow):
         if not self.txt_same_check.isChecked():
             places.append(("Text file folder", self.txt_dir_edit.text()))
         return places
+
+    def set_log_visible(self, visible: bool) -> None:
+        """Show or hide the console log under the tabs (View → Console Log)."""
+        if self.view_log_action.isChecked() != visible:
+            self.view_log_action.setChecked(visible)  # re-enters via toggled
+            return
+        self.log.setVisible(visible)
 
     def set_file_browser_visible(self, visible: bool) -> None:
         """Slide the file browser out of (or back into) the right side of the window."""

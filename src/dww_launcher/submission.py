@@ -222,16 +222,55 @@ def ensure_suffix(name: str, suffix: str) -> str:
     return name if name.lower().endswith(suffix) else name + suffix
 
 
-def create_submission_zip(demos: list[str | Path], txt_name: str, txt_content: str,
-                          out_path: str | Path) -> Path:
-    """Zip the demos together with the comments text file."""
-    paths = [Path(p) for p in demos]
-    if not paths:
-        raise ValueError("No demos selected")
-    for p in paths:
+# What can go into a submission zip, by file extension (matched case-insensitively).
+SUBMISSION_KINDS = {
+    ".lmp": "demo",
+    ".txt": "text",
+    ".wad": "wad", ".pwd": "wad", ".pk3": "wad",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".bmp": "image", ".webp": "image",
+}
+KIND_LABELS = {"demo": "Demo", "text": "Text", "wad": "WAD", "image": "Thumbnail"}
+SINGLE_KINDS = {"text": "text file", "image": "image (thumbnail)"}  # at most one of each
+
+
+def submission_kind(path: str | Path) -> str | None:
+    """``demo``, ``text``, ``wad`` or ``image``; None for files that can't be submitted."""
+    return SUBMISSION_KINDS.get(Path(path).suffix.lower())
+
+
+def submission_refusal(existing: list[str | Path], path: str | Path) -> str | None:
+    """Why ``path`` can't join the files already in the submission, or None if it can."""
+    path = Path(path)
+    kind = submission_kind(path)
+    if kind is None:
+        return (f"{path.name}: only demo (.lmp), text (.txt), WAD (.wad, .pk3) and image "
+                "(.png, .jpg, .gif, .bmp, .webp) files can be submitted")
+    if path.is_dir() or not path.exists():
+        return f"{path.name}: file not found"
+    if any(Path(p) == path for p in existing):
+        return f"{path.name} is already in the list"
+    if any(Path(p).name.lower() == path.name.lower() for p in existing):
+        return f"{path.name}: a file with the same name is already in the list"
+    if kind in SINGLE_KINDS and any(submission_kind(p) == kind for p in existing):
+        return f"{path.name}: only one {SINGLE_KINDS[kind]} can be included; remove the other one first"
+    return None
+
+
+def create_submission_zip(files: list[str | Path], out_path: str | Path) -> Path:
+    """Zip the submission files (at least one demo; at most one text file and one image)."""
+    paths = [Path(p) for p in files]
+    kinds = [submission_kind(p) for p in paths]
+    if "demo" not in kinds:
+        raise ValueError("Add at least one demo (.lmp) file")
+    for p, kind in zip(paths, kinds):
+        if kind is None:
+            raise ValueError(f"{p.name} can't be submitted (not a demo, text, WAD or image file)")
         if not p.is_file():
             raise FileNotFoundError(p)
-    names = [p.name.lower() for p in paths] + [txt_name.lower()]
+    for kind, label in SINGLE_KINDS.items():
+        if kinds.count(kind) > 1:
+            raise ValueError(f"Only one {label} can be included")
+    names = [p.name.lower() for p in paths]
     if len(set(names)) != len(names):
         raise ValueError("Two of the files to be zipped have the same name")
     out_path = Path(out_path)
@@ -239,5 +278,4 @@ def create_submission_zip(demos: list[str | Path], txt_name: str, txt_content: s
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in paths:
             zf.write(p, p.name)
-        zf.writestr(txt_name, txt_content.encode("utf-8"))
     return out_path

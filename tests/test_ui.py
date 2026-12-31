@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QLabel, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QLabel, QMessageBox, QToolButton  # noqa: E402
 
 from dww_launcher.config import Settings  # noqa: E402
 from dww_launcher.ui.main_window import MainWindow  # noqa: E402
@@ -265,21 +265,21 @@ def test_submission_lookup_status(qapp, sheet_window):
     w.entry_edit.setText("levels/doom/Ports/0-9/007ltsd")
     assert "Matched: 007ltsd" in w.entry_status.text()
     assert "Already played" not in w.entry_status.text()
-    assert w.create_zip_button.isEnabled()
+    assert w.create_txt_button.isEnabled()
 
 
 def test_hall_of_fame_rules(qapp, sheet_window):
     w = sheet_window
-    assert w.create_zip_button.isEnabled()
+    assert w.create_txt_button.isEnabled()
     w.hof_check.setChecked(True)
-    assert not w.create_zip_button.isEnabled()
-    assert '"Why?"' in w.create_zip_button.toolTip()
+    assert not w.create_txt_button.isEnabled() and not w.create_zip_button.isEnabled()
+    assert '"Why?"' in w.create_txt_button.toolTip()
     w.hos_check.setChecked(True)  # mutually exclusive
     assert not w.hof_check.isChecked()
     w.why_edit.setPlainText("   ")
-    assert not w.create_zip_button.isEnabled()
+    assert not w.create_txt_button.isEnabled()
     w.why_edit.setPlainText("Amazing")
-    assert w.create_zip_button.isEnabled() and w.create_txt_button.isEnabled()
+    assert w.create_txt_button.isEnabled()
     w.hos_check.setChecked(False)  # both can be unchecked
     assert not w.hof_check.isChecked() and not w.hos_check.isChecked()
 
@@ -299,7 +299,7 @@ def test_counters_and_warnings(qapp, sheet_window):
     assert w.comments_counter.text() == "4501/4500"
     assert "5000 characters" in w.comments_warning.text()
     assert "5000 characters" in w.why_warning.text()
-    assert w.create_zip_button.isEnabled()  # a warning, not a blocker
+    assert w.create_txt_button.isEnabled()  # a warning, not a blocker
 
 
 def test_create_text_and_zip(qapp, sheet_window, tmp_path, monkeypatch, no_dialogs):
@@ -311,23 +311,142 @@ def test_create_text_and_zip(qapp, sheet_window, tmp_path, monkeypatch, no_dialo
     w.comments_edit.setPlainText("UV max.\nNo saves.")
 
     w._create_text_file()
-    assert (demo_dir / "zzsketch.txt").read_text() == \
-        "Entry: 12493\nHoF/HoS: HoF\nWhy: Great layouts\nComments: UV max.\nNo saves.\n"
+    txt = demo_dir / "zzsketch.txt"
+    assert txt.read_text() == "Entry: 12493\nHoF/HoS: HoF\nWhy: Great layouts\nComments: UV max.\nNo saves.\n"
+    assert w.submission_files() == [str(txt)]  # added automatically
+    assert not w.create_zip_button.isEnabled()  # no demo yet
+    assert "demo" in w.create_zip_button.toolTip()
 
     demos = []
     for i in (1, 2):
         d = demo_dir / f"zzsketch_{i}.lmp"
         d.write_bytes(b"demo")
         demos.append(str(d))
+    w.add_submission_files(demos)
+    assert w.create_zip_button.isEnabled()
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    w._create_text_file()  # again: replaces, doesn't duplicate
+    assert sorted(w.submission_files()) == sorted([str(txt), *demos])
+
     seen = []
-    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: (demos, "")))
+    out = tmp_path / "elsewhere" / "zzsketch"
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no file picker for zipping"))))
     monkeypatch.setattr(QFileDialog, "getSaveFileName",
-                        staticmethod(lambda *a, **k: (seen.append(a[2]) or a[2], "")))
+                        staticmethod(lambda *a, **k: (seen.append(a[2]) or str(out), "")))
     w._create_zip_file()
     assert seen == [str(demo_dir / "zzsketch.zip")]
-    with zipfile.ZipFile(demo_dir / "zzsketch.zip") as zf:
+    with zipfile.ZipFile(tmp_path / "elsewhere" / "zzsketch.zip") as zf:
         assert sorted(zf.namelist()) == ["zzsketch.txt", "zzsketch_1.lmp", "zzsketch_2.lmp"]
         assert zf.read("zzsketch.txt").decode().startswith("Entry: 12493\nHoF/HoS: HoF\nWhy: Great layouts\n")
+
+    # Cancelling the save dialog writes nothing.
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: ("", "")))
+    (tmp_path / "elsewhere" / "zzsketch.zip").unlink()
+    w._create_zip_file()
+    assert not (tmp_path / "elsewhere" / "zzsketch.zip").exists()
+
+
+def test_submission_file_rules(qapp, sheet_window, tmp_path, monkeypatch, no_dialogs):
+    w = sheet_window
+    files = {}
+    for name in ("a.lmp", "b.lmp", "notes.txt", "other.txt", "thumb.png", "thumb2.jpg", "map.wad",
+                 "patch.deh", "movie.mp4"):
+        files[name] = tmp_path / name
+        files[name].write_bytes(b"x")
+    added = w.add_submission_files([str(files[n]) for n in
+                                    ("notes.txt", "other.txt", "thumb.png", "thumb2.jpg", "map.wad", "patch.deh",
+                                     "movie.mp4")])
+    assert [Path(p).name for p in added] == ["notes.txt", "thumb.png", "map.wad"]
+    problems = w.zip_status.text()
+    assert not w.zip_status.isHidden()
+    for expected in ("only one text file", "only one image", "patch.deh: only demo", "movie.mp4: only demo"):
+        assert expected in problems
+    assert not w.create_zip_button.isEnabled()  # still no demo
+
+    # Add Files... opens a picker whose default filter is all files.
+    seen = {}
+    def pick(parent, caption, start, filters):
+        seen["filters"] = filters
+        return [str(files["a.lmp"]), str(files["b.lmp"])], ""
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(pick))
+    w._choose_submission_files()
+    assert seen["filters"].split(";;")[0] == "All files (*)"
+    assert w.create_zip_button.isEnabled() and w.zip_status.isHidden()
+    assert w.zip_list.item(0).text() == "notes.txt   (Text)"
+    assert {w.zip_list.item(i).text().split("(")[-1] for i in range(w.zip_list.count())} == \
+        {"Text)", "Thumbnail)", "WAD)", "Demo)"}
+
+    # Remove the demos: zipping is disabled again.
+    for i in range(w.zip_list.count()):
+        w.zip_list.item(i).setSelected(w.zip_list.item(i).text().endswith("(Demo)"))
+    w._remove_submission_files()
+    assert not w.create_zip_button.isEnabled()
+    w._clear_submission_files()
+    assert w.submission_files() == []
+
+
+def test_submission_files_drop_goes_through_rules(qapp, sheet_window, tmp_path):
+    w = sheet_window
+    (tmp_path / "a.lmp").write_bytes(b"x")
+    (tmp_path / "a.exe").write_bytes(b"x")
+    w.zip_list.add_paths([str(tmp_path / "a.lmp"), str(tmp_path / "a.exe")])  # what a drop calls
+    assert w.submission_files() == [str(tmp_path / "a.lmp")]
+    assert "a.exe" in w.zip_status.text()
+
+
+def test_submission_tab_columns(qapp, sheet_window):
+    w = sheet_window
+    left, right = w.submission_split.widget(0), w.submission_split.widget(1)
+    for widget in (w.entry_edit, w.hof_check, w.why_edit, w.comments_edit, w.notes_edit):
+        assert left.isAncestorOf(widget)
+    for widget in (w.txt_dir_edit, w.txt_same_check, w.txt_name_edit, w.create_txt_button, w.zip_list,
+                   w.create_zip_button):
+        assert right.isAncestorOf(widget)
+
+
+def test_browser_adds_to_submission(qapp, sheet_window, tmp_path):
+    w = sheet_window
+    for name in ("a.lmp", "b.wad", "c.deh"):
+        (tmp_path / name).write_bytes(b"x")
+    actions = {a.text(): a for a in w.file_browser.context_actions(
+        [str(tmp_path / n) for n in ("a.lmp", "b.wad", "c.deh")])}
+    assert "Add to Submission Zip (2)" in actions
+    actions["Add to Submission Zip (2)"].trigger()
+    assert sorted(Path(p).name for p in w.submission_files()) == ["a.lmp", "b.wad"]
+    assert w.tabs.currentWidget() is w.submission_tab
+    only_deh = [a.text() for a in w.file_browser.context_actions([str(tmp_path / "c.deh")])]
+    assert not any("Submission" in t for t in only_deh)
+
+
+def test_view_menu(qapp, sheet_window):
+    w = sheet_window
+    w.show()
+    assert [a.text() for a in w.view_button.menu().actions()] == ["Console Log", "File Browser"]
+    toolbar_texts = [b.text() for b in w.findChildren(QToolButton) if b.text() in ("Options", "View", "Profiles")]
+    assert toolbar_texts.index("View") == toolbar_texts.index("Options") + 1
+    assert w.log.isVisible()
+    w.view_log_action.setChecked(False)
+    assert not w.log.isVisible()
+    w._save_state()
+    assert w.settings.log_visible is False
+    w.view_log_action.setChecked(True)
+    assert w.log.isVisible()
+
+    assert not w.view_browser_action.isChecked()
+    w.view_browser_action.setChecked(True)
+    assert w.browser_action.isChecked() and w.browser_dock.isVisible()
+    w.browser_action.setChecked(False)  # toolbar button / Ctrl+B keep the menu in step
+    assert not w.view_browser_action.isChecked() and not w.browser_dock.isVisible()
+    w.close()
+
+
+def test_log_hidden_on_start(qapp, tmp_path):
+    w = MainWindow(Settings(demo_dir=str(tmp_path), auto_download=False, log_visible=False))
+    w.show()
+    assert not w.log.isVisible() and not w.view_log_action.isChecked()
+    w.close()
 
 
 def test_package_button_moved(qapp, sheet_window):

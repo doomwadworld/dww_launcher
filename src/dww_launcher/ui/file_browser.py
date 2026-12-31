@@ -48,6 +48,7 @@ from dww_launcher.fileinfo import (
 )
 from dww_launcher.mapdata import MapData, map_stats
 from dww_launcher.sprites import SpriteSource
+from dww_launcher.submission import submission_kind
 from dww_launcher.ui.map_view import MapViewer, MapWindow
 from dww_launcher.wad import WadError, WadFile
 
@@ -106,6 +107,7 @@ def _property_tree() -> QTreeWidget:
 
 class FileBrowser(QWidget):
     add_mods = Signal(list)  # paths
+    add_to_submission = Signal(list)  # paths for the submission zip
     use_iwad = Signal(str)
     play_demo = Signal(str)
     directory_changed = Signal(str)
@@ -418,6 +420,13 @@ class FileBrowser(QWidget):
         if len(paths) == 1 and Path(paths[0]).is_dir():
             a = QAction("Open Folder", self)
             a.triggered.connect(lambda: self.set_directory(paths[0]))
+            actions.append(a)
+        zippable = [p for p in files if submission_kind(p)]
+        if zippable:
+            n = f" ({len(zippable)})" if len(zippable) > 1 else ""
+            a = QAction(f"Add to Submission Zip{n}", self)
+            a.setToolTip("Add to the files to zip on the Demo Submission tab")
+            a.triggered.connect(lambda: self.add_to_submission.emit(zippable))
             actions.append(a)
         if paths:
             a = QAction("Copy Path" if len(paths) == 1 else "Copy Paths", self)

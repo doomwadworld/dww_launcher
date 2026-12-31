@@ -7,6 +7,8 @@ from dww_launcher.submission import (
     BRACKET_WARNING,
     OVER_LIMIT_WARNING,
     create_submission_zip,
+    submission_kind,
+    submission_refusal,
     identifier_line,
     idgames_path,
     lookup,
@@ -182,20 +184,68 @@ def test_identifier_line(text, expected):
     assert identifier_line(text, lookup(text, DATA)) == expected
 
 
+def _files(tmp_path, *names):
+    out = []
+    for n in names:
+        f = tmp_path / n
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"data " + n.encode())
+        out.append(f)
+    return out
+
+
 def test_create_submission_zip(tmp_path):
-    demos = []
-    for i in (1, 2):
-        d = tmp_path / f"zzsketch_{i}.lmp"
-        d.write_bytes(b"demo")
-        demos.append(d)
-    out = create_submission_zip(demos, "zzsketch.txt", "N/A\nhi\n", tmp_path / "out" / "zzsketch.zip")
+    files = _files(tmp_path, "zzsketch_1.lmp", "zzsketch_2.LMP", "zzsketch.txt", "thumb.png", "zzsketch.wad")
+    out = create_submission_zip(files, tmp_path / "out" / "zzsketch.zip")
     with zipfile.ZipFile(out) as zf:
-        assert sorted(zf.namelist()) == ["zzsketch.txt", "zzsketch_1.lmp", "zzsketch_2.lmp"]
-        assert zf.read("zzsketch.txt") == b"N/A\nhi\n"
+        assert sorted(zf.namelist()) == ["thumb.png", "zzsketch.txt", "zzsketch.wad", "zzsketch_1.lmp",
+                                         "zzsketch_2.LMP"]
+        assert zf.read("zzsketch.txt") == b"data zzsketch.txt"
+
+
+def test_create_submission_zip_demo_only(tmp_path):
+    out = create_submission_zip(_files(tmp_path, "a.lmp"), tmp_path / "a.zip")
+    with zipfile.ZipFile(out) as zf:
+        assert zf.namelist() == ["a.lmp"]
 
 
 def test_create_submission_zip_errors(tmp_path):
-    with pytest.raises(ValueError):
-        create_submission_zip([], "a.txt", "", tmp_path / "x.zip")
+    with pytest.raises(ValueError, match="demo"):
+        create_submission_zip([], tmp_path / "x.zip")
+    with pytest.raises(ValueError, match="demo"):
+        create_submission_zip(_files(tmp_path, "only.txt"), tmp_path / "x.zip")
     with pytest.raises(FileNotFoundError):
-        create_submission_zip([tmp_path / "missing.lmp"], "a.txt", "", tmp_path / "x.zip")
+        create_submission_zip([tmp_path / "missing.lmp"], tmp_path / "x.zip")
+    with pytest.raises(ValueError, match="one text"):
+        create_submission_zip(_files(tmp_path, "a.lmp", "a.txt", "b.txt"), tmp_path / "x.zip")
+    with pytest.raises(ValueError, match="one image"):
+        create_submission_zip(_files(tmp_path, "a.lmp", "a.png", "b.jpg"), tmp_path / "x.zip")
+    with pytest.raises(ValueError, match="can't be submitted"):
+        create_submission_zip(_files(tmp_path, "a.lmp", "a.deh"), tmp_path / "x.zip")
+    with pytest.raises(ValueError, match="same name"):
+        create_submission_zip(_files(tmp_path, "a.lmp", "sub/A.LMP"), tmp_path / "x.zip")
+    assert not (tmp_path / "x.zip").exists()
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("a.lmp", "demo"), ("A.LMP", "demo"), ("a.txt", "text"), ("a.wad", "wad"), ("a.PK3", "wad"),
+    ("a.pwd", "wad"), ("a.png", "image"), ("a.JPEG", "image"), ("a.webp", "image"),
+    ("a.deh", None), ("a.zip", None), ("a.exe", None), ("noext", None),
+])
+def test_submission_kind(name, kind):
+    assert submission_kind(name) == kind
+
+
+def test_submission_refusal(tmp_path):
+    lmp, txt, png, wad, deh, other_txt, other_png, jpg = _files(
+        tmp_path, "a.lmp", "a.txt", "a.png", "a.wad", "a.deh", "b.txt", "b.png", "c.jpg")
+    assert submission_refusal([], lmp) is None
+    assert "only demo" in submission_refusal([], deh)
+    assert "not found" in submission_refusal([], tmp_path / "gone.lmp")
+    assert "already in the list" in submission_refusal([lmp], lmp)
+    dup = _files(tmp_path, "sub/A.lmp")[0]
+    assert "same name" in submission_refusal([lmp], dup)
+    assert submission_refusal([lmp, png, wad], txt) is None
+    assert "only one text file" in submission_refusal([txt], other_txt)
+    assert "only one image" in submission_refusal([png], other_png)
+    assert "only one image" in submission_refusal([png], jpg)
