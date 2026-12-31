@@ -836,7 +836,7 @@ def test_browser_lists_doom_files(qapp, browse_dir):
     wait_for_scan(fb)
     rows = browser_rows(fb)
     # Default filter: Doom files plus text and images (not other files).
-    assert fb.file_filter() == "doom_text_images"
+    assert fb.hidden_types() == {"other"}
     assert set(rows) == {"sub", "MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt"}
     assert rows["readme.txt"][1] == "Text"
     assert rows["MULTI.WAD"][1:4] == ["PWAD", "3", "Doom II"]
@@ -851,17 +851,19 @@ def test_browser_lists_doom_files(qapp, browse_dir):
     fb.stop()
 
 
-@pytest.mark.parametrize("key,expected", [
-    ("doom", {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh"}),
-    ("wads", {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3"}),
-    ("demos", {"RUN.LMP"}),
-    ("deh", {"fix.deh"}),
-    ("text", {"readme.txt"}),
-    ("images", {"shot.PNG"}),
-    ("all", {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt", "song.mp3",
+ALL_EXTS = {".wad", ".pwd", ".pk3", ".lmp", ".deh", ".bex", ".txt", ".md", ".nfo", ".diz", ".cfg", ".ini", ".log",
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+
+
+@pytest.mark.parametrize("hidden,expected", [
+    ({"other"}, {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt", "shot.PNG"}),
+    (set(), {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt", "song.mp3",
              "shot.PNG"}),
+    (ALL_EXTS - {".wad", ".pwd", ".pk3"} | {"other"}, {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3"}),
+    ({".pwd", ".png", "other"}, {"MULTI.WAD", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt"}),
+    (ALL_EXTS | {"other"}, set()),
 ])
-def test_browser_filters(qapp, browse_dir, key, expected):
+def test_browser_filters(qapp, browse_dir, hidden, expected):
     from PySide6.QtGui import QImage
 
     from dww_launcher.ui.file_browser import FileBrowser
@@ -869,13 +871,57 @@ def test_browser_filters(qapp, browse_dir, key, expected):
     QImage(4, 4, QImage.Format.Format_RGB32).save(str(browse_dir / "shot.PNG"))
     fb = FileBrowser()
     fb.set_directory(browse_dir)
-    fb.set_file_filter(key)  # refreshes
+    fb.set_hidden_types(hidden)  # refreshes
     wait_for_scan(fb)
     assert set(browser_rows(fb)) == expected | {"sub"}  # folders always
-    labels = [fb.filter_combo.itemText(i) for i in range(fb.filter_combo.count())]
-    assert labels[0] == "Doom, text and image files" and labels[-1] == "All files"
-    if key == "all":
-        assert browser_rows(fb)["song.mp3"][1] == "MP3 file"
+    shown_files = len(expected)
+    assert fb.status.text().startswith(f"{shown_files} file(s), 1 folder(s)")
+    if shown_files < 9:
+        assert f"{9 - shown_files} hidden by the filter" in fb.status.text()
+    assert fb.files_button.text() == ("Files ▾" if hidden == {"other"} else "Files (filtered) ▾")
+    fb.stop()
+
+
+def _filter_items(fb):
+    tree = fb.type_filter.tree
+    return {tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
+
+
+def test_file_type_checklist(qapp, browse_dir):
+    from dww_launcher.ui.file_browser import FileBrowser
+
+    fb = FileBrowser()
+    fb.set_directory(browse_dir)
+    wait_for_scan(fb)
+    items = _filter_items(fb)
+    assert list(items) == ["WADs", "PK3s", "Demos", "DeHackEd patches", "Text files", "Images", "Other files"]
+    wads = items["WADs"]
+    assert [wads.child(i).text(0) for i in range(wads.childCount())] == [".wad", ".pwd"]
+    # Counts of the files in the folder, hidden ones included.
+    assert wads.text(1) == "3" and wads.child(0).text(1) == "2" and wads.child(1).text(1) == "1"
+    assert items["Other files"].text(1) == "1" and items["Images"].text(1) == ""
+    assert items["Other files"].checkState(0) == Qt.CheckState.Unchecked
+    assert wads.checkState(0) == Qt.CheckState.Checked
+
+    # Unticking one extension: its category becomes partly checked, the files go.
+    wads.child(1).setCheckState(0, Qt.CheckState.Unchecked)
+    assert wads.checkState(0) == Qt.CheckState.PartiallyChecked
+    assert "single.pwd" not in browser_rows(fb) and "MULTI.WAD" in browser_rows(fb)
+    # Unticking the category hides all of it; ticking it shows all of it.
+    wads.setCheckState(0, Qt.CheckState.Unchecked)
+    assert wads.child(0).checkState(0) == Qt.CheckState.Unchecked
+    assert not {"MULTI.WAD", "game.wad"} & set(browser_rows(fb))
+    wads.setCheckState(0, Qt.CheckState.Checked)
+    assert {"MULTI.WAD", "single.pwd", "game.wad"} <= set(browser_rows(fb))
+    items["Other files"].setCheckState(0, Qt.CheckState.Checked)
+    assert "song.mp3" in browser_rows(fb)
+
+    fb.type_filter.hide_all()
+    assert set(browser_rows(fb)) == {"sub"}
+    fb.type_filter.show_all()
+    assert "song.mp3" in browser_rows(fb) and fb.hidden_types() == set()
+    fb.type_filter.reset()
+    assert fb.hidden_types() == {"other"} and "song.mp3" not in browser_rows(fb)
     fb.stop()
 
 
@@ -883,14 +929,18 @@ def test_browser_filter_persists(qapp, browse_dir):
     from dww_launcher.ui.file_browser import FileBrowser
 
     fb = FileBrowser()
-    fb.set_file_filter("demos")
+    fb.set_hidden_types({".lmp", ".txt"})
     fb.wrap_check.setChecked(True)
     state = fb.save_state()
+    assert state["hidden_types"] == [".lmp", ".txt"]
     other = FileBrowser()
     other.restore_state(state)
-    assert other.file_filter() == "demos" and other.wrap_check.isChecked()
-    other.restore_state({"filter": "nonsense"})
-    assert other.file_filter() == "doom_text_images"
+    assert other.hidden_types() == {".lmp", ".txt"} and other.wrap_check.isChecked()
+    assert _filter_items(other)["Demos"].checkState(0) == Qt.CheckState.Unchecked
+    other.restore_state({})  # settings from before the filter existed
+    assert other.hidden_types() == {"other"}
+    other.restore_state({"hidden_types": [".lmp", ".exe", 3]})  # unknown entries dropped
+    assert other.hidden_types() == {".lmp"}
 
 
 def test_browser_contents_tab(qapp, browse_dir):
@@ -947,11 +997,11 @@ def test_reveal_switches_filter(qapp, browse_dir):
     from dww_launcher.ui.file_browser import FileBrowser
 
     fb = FileBrowser()
-    fb.set_file_filter("demos")
+    fb.set_hidden_types({".txt", ".lmp", "other"})
     assert fb.reveal(browse_dir / "readme.txt")
-    assert fb.file_filter() == "doom_text_images"
+    assert fb.hidden_types() == {".lmp", "other"}  # only that kind of file is shown again
     assert fb.reveal(browse_dir / "song.mp3")
-    assert fb.file_filter() == "all"
+    assert fb.hidden_types() == {".lmp"}
     assert fb.selected_paths() == [str(browse_dir / "song.mp3")]
     fb.stop()
 
@@ -1240,7 +1290,7 @@ def test_browser_size_layout_and_layers_persist(qapp, browse_dir, tmp_path, monk
     assert s.map_layers == {"secrets": True, "exits": False, "keydoors": True,
                             "hidden_categories": ["Decoration", "Key", "Obstacle", "Other", "Teleport"],
                             "hidden_types": [2, 3, 4, 11]}
-    assert set(s.file_browser_state) == {"main_split", "maps_split", "right_split", "columns", "filter", "wrap"}
+    assert set(s.file_browser_state) == {"main_split", "maps_split", "right_split", "columns", "hidden_types", "wrap"}
     # The width the user leaves the panel at is remembered; a width squeezed below the
     # minimum (e.g. by a small screen) is not.
     monkeypatch.setattr(w.browser_dock, "width", lambda: 450)

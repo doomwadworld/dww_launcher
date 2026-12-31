@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -34,13 +33,15 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from dww_launcher.fileinfo import (
-    DEFAULT_FILTER,
+    DEFAULT_HIDDEN,
     DEMO_EXTENSIONS,
-    FILE_FILTERS,
+    FILE_CATEGORIES,
     IMAGE_EXTENSIONS,
+    OTHER_FILES,
     TEXT_EXTENSIONS,
     VIEWABLE_TEXT_EXTENSIONS,
     FileSummary,
@@ -49,8 +50,10 @@ from dww_launcher.fileinfo import (
     human_size,
     is_mod_file,
     level_names,
+    filter_key,
+    is_shown,
     list_maps,
-    matches_filter,
+    normalize_hidden,
     quick_summary,
     read_text_preview,
     read_map,
@@ -91,6 +94,120 @@ class _FileTable(QTableWidget):
         drag = QDrag(self)
         drag.setMimeData(self.mimeData(items))
         drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
+
+
+class FileTypeFilter(QWidget):
+    """Check list of file categories and their extensions (lives inside the Files menu)."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.hidden: set[str] = set(DEFAULT_HIDDEN)  # extensions, and maybe "other"
+        self._counts: dict[str, int] = {}
+        self._updating = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        buttons = QHBoxLayout()
+        for text, slot in (("Show all", self.show_all), ("Hide all", self.hide_all), ("Defaults", self.reset)):
+            b = QPushButton(text)
+            b.setAutoDefault(False)
+            b.clicked.connect(slot)
+            buttons.addWidget(b)
+        layout.addLayout(buttons)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setColumnCount(2)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.itemChanged.connect(self._on_item_changed)
+        layout.addWidget(self.tree)
+        note = QLabel("Folders are always shown.")
+        note.setStyleSheet("color: gray;")
+        layout.addWidget(note)
+        self.setMinimumSize(280, 330)
+        self._build()
+
+    def _build(self) -> None:
+        self._updating = True
+        grey = QColor("#8a8a8a")
+        for key, label, extensions in FILE_CATEGORIES:
+            item = QTreeWidgetItem([label, ""])
+            item.setData(0, Qt.ItemDataRole.UserRole, key)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setForeground(1, grey)
+            for e in extensions:
+                child = QTreeWidgetItem([e, ""])
+                child.setData(0, Qt.ItemDataRole.UserRole, e)
+                child.setFlags(child.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                child.setForeground(1, grey)
+                item.addChild(child)
+            self.tree.addTopLevelItem(item)
+        other = QTreeWidgetItem(["Other files", ""])
+        other.setData(0, Qt.ItemDataRole.UserRole, OTHER_FILES)
+        other.setToolTip(0, "Every file not in one of the categories above")
+        other.setFlags(other.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        other.setForeground(1, grey)
+        self.tree.addTopLevelItem(other)
+        self._updating = False
+        self._refresh()
+
+    def _children(self, item: QTreeWidgetItem) -> list[str]:
+        return [item.child(i).data(0, Qt.ItemDataRole.UserRole) for i in range(item.childCount())]
+
+    def _refresh(self) -> None:
+        """Update check marks and counts in place."""
+        self._updating = True
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            keys = self._children(item) or [item.data(0, Qt.ItemDataRole.UserRole)]
+            for j in range(item.childCount()):
+                child = item.child(j)
+                key = child.data(0, Qt.ItemDataRole.UserRole)
+                child.setCheckState(0, Qt.CheckState.Unchecked if key in self.hidden else Qt.CheckState.Checked)
+                count = self._counts.get(key, 0)
+                child.setText(1, str(count) if count else "")
+                child.setForeground(0, QColor("#8a8a8a") if not count else self.palette().text().color())
+            shown = [k for k in keys if k not in self.hidden]
+            item.setCheckState(0, Qt.CheckState.Checked if len(shown) == len(keys) else
+                               Qt.CheckState.Unchecked if not shown else Qt.CheckState.PartiallyChecked)
+            total = sum(self._counts.get(k, 0) for k in keys)
+            item.setText(1, str(total) if total else "")
+        self._updating = False
+
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._updating or column != 0:
+            return
+        keys = self._children(item) or [item.data(0, Qt.ItemDataRole.UserRole)]
+        if item.checkState(0) == Qt.CheckState.Unchecked:
+            self.hidden.update(keys)
+        else:
+            self.hidden.difference_update(keys)
+        self._refresh()  # in place: rebuilding would delete the item whose signal we're in
+        self.changed.emit()
+
+    def set_counts(self, counts: dict[str, int]) -> None:
+        """Files per extension (and "other") in the current folder."""
+        self._counts = dict(counts)
+        self._refresh()
+
+    def set_hidden(self, hidden) -> None:
+        self.hidden = set(hidden)
+        self._refresh()
+
+    def _set_and_emit(self, hidden) -> None:
+        self.set_hidden(hidden)
+        self.changed.emit()
+
+    def show_all(self) -> None:
+        self._set_and_emit(set())
+
+    def hide_all(self) -> None:
+        self._set_and_emit({e for _k, _l, exts in FILE_CATEGORIES for e in exts} | {OTHER_FILES})
+
+    def reset(self) -> None:
+        self._set_and_emit(DEFAULT_HIDDEN)
 
 
 class _ImageView(QWidget):
@@ -264,18 +381,20 @@ class FileBrowser(QWidget):
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.status = QLabel()
         self.status.setStyleSheet("color: gray;")
-        self.filter_combo = QComboBox()
-        for key, label, extensions in FILE_FILTERS:
-            self.filter_combo.addItem(label, key)
-            if extensions:
-                self.filter_combo.setItemData(self.filter_combo.count() - 1,
-                                              " ".join(sorted(extensions)), Qt.ItemDataRole.ToolTipRole)
-        self.filter_combo.setToolTip("Which files to list (folders are always shown)")
-        self.filter_combo.currentIndexChanged.connect(lambda _i: self.refresh() if self.directory else None)
+        self.files_button = QToolButton()
+        self.files_button.setText("Files ▾")
+        self.files_button.setToolTip("Choose which kinds of files are listed")
+        self.files_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.files_menu = QMenu(self.files_button)
+        self.type_filter = FileTypeFilter()
+        action = QWidgetAction(self.files_menu)
+        action.setDefaultWidget(self.type_filter)
+        self.files_menu.addAction(action)
+        self.files_button.setMenu(self.files_menu)
+        self.type_filter.changed.connect(lambda: self.refresh() if self.directory else None)
         status_row = QHBoxLayout()
         status_row.addWidget(self.status, 1)
-        status_row.addWidget(QLabel("Show:"))
-        status_row.addWidget(self.filter_combo)
+        status_row.addWidget(self.files_button)
 
         top = QWidget()
         top_layout = QVBoxLayout(top)
@@ -384,10 +503,8 @@ class FileBrowser(QWidget):
         """Show a file's folder with the file selected."""
         path = Path(path)
         folder = str(path.parent.resolve())
-        if not path.is_dir() and not matches_filter(path, self.file_filter()):
-            self.filter_combo.blockSignals(True)
-            self.set_file_filter(DEFAULT_FILTER if matches_filter(path, DEFAULT_FILTER) else "all")
-            self.filter_combo.blockSignals(False)
+        if not path.is_dir() and not is_shown(path, self.hidden_types()):
+            self.type_filter.set_hidden(self.hidden_types() - {filter_key(path)})  # show that kind of file
             if self.directory == folder:
                 self.refresh()
         if self.directory != folder and not self.set_directory(folder):
@@ -416,12 +533,15 @@ class FileBrowser(QWidget):
                 self.places_menu.addAction(f"{label}  ({path})", lambda p=path: self.set_directory(p))
         self.places_menu.addAction("Home", lambda: self.set_directory(Path.home()))
 
-    def file_filter(self) -> str:
-        return self.filter_combo.currentData() or DEFAULT_FILTER
+    def hidden_types(self) -> set[str]:
+        """Extensions (and maybe "other") the file table leaves out."""
+        return set(self.type_filter.hidden)
 
-    def set_file_filter(self, key: str) -> None:
-        index = self.filter_combo.findData(key)
-        self.filter_combo.setCurrentIndex(index if index >= 0 else 0)
+    def set_hidden_types(self, hidden) -> None:
+        """Change the file filter (and refresh the table)."""
+        self.type_filter.set_hidden(hidden)
+        if self.directory:
+            self.refresh()
 
     def refresh(self) -> None:
         self._generation += 1
@@ -430,15 +550,24 @@ class FileBrowser(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         entries: list[Path] = []
-        key = self.file_filter()
+        counts: dict[str, int] = {}
+        hidden = self.hidden_types()
+        hidden_count = 0
         try:
             with os.scandir(self.directory) as it:
                 for e in it:
                     if e.name.startswith("."):
                         continue
                     try:
-                        if e.is_dir() or (e.is_file() and matches_filter(e.name, key)):
+                        if e.is_dir():
                             entries.append(Path(e.path))
+                        elif e.is_file():
+                            key = filter_key(e.name)
+                            counts[key] = counts.get(key, 0) + 1
+                            if key in hidden:
+                                hidden_count += 1
+                            else:
+                                entries.append(Path(e.path))
                     except OSError:
                         continue
         except OSError as exc:
@@ -448,8 +577,11 @@ class FileBrowser(QWidget):
         for path in entries:
             self._add_row(quick_summary(path))
         self.table.setSortingEnabled(True)
+        self.type_filter.set_counts(counts)
         files = [p for p in entries if not p.is_dir()]
-        self.status.setText(f"{len(files)} file(s), {len(entries) - len(files)} folder(s)")
+        self.status.setText(f"{len(files)} file(s), {len(entries) - len(files)} folder(s)"
+                            + (f", {hidden_count} hidden by the filter" if hidden_count else ""))
+        self.files_button.setText("Files ▾" if hidden == set(DEFAULT_HIDDEN) else "Files (filtered) ▾")
         if files:
             QThreadPool.globalInstance().start(_ScanJob(self._generation, files, self._signals, self))
         self._show_details(None)
@@ -630,8 +762,7 @@ class FileBrowser(QWidget):
             try:
                 if e in IMAGE_EXTENSIONS:
                     shown = self._show_image(path)
-                elif e in VIEWABLE_TEXT_EXTENSIONS or self.file_filter() == "all" and not is_mod_file(path) \
-                        and e not in DEMO_EXTENSIONS:
+                elif e in VIEWABLE_TEXT_EXTENSIONS or filter_key(path) == OTHER_FILES:
                     shown = self._show_text(path)
             except OSError as exc:
                 self.text_view.setPlainText("")
@@ -777,22 +908,20 @@ class FileBrowser(QWidget):
         self.viewer.set_layers(layers)
 
     # -------------------------------------------------------------- persistence
-    def save_state(self) -> dict[str, str]:
+    def save_state(self) -> dict:
         """Splitter positions and column widths, as hex strings for the settings file."""
         return {
             "main_split": self.main_split.saveState().toHex().data().decode(),
             "maps_split": self.maps_split.saveState().toHex().data().decode(),
             "right_split": self.right_split.saveState().toHex().data().decode(),
             "columns": self.table.horizontalHeader().saveState().toHex().data().decode(),
-            "filter": self.file_filter(),
+            "hidden_types": sorted(self.hidden_types()),
             "wrap": "1" if self.wrap_check.isChecked() else "",
         }
 
     def restore_state(self, state: dict[str, str]) -> None:
         if isinstance(state, dict):
-            self.filter_combo.blockSignals(True)
-            self.set_file_filter(state.get("filter") or DEFAULT_FILTER)
-            self.filter_combo.blockSignals(False)
+            self.type_filter.set_hidden(normalize_hidden(state.get("hidden_types")))
             self.wrap_check.setChecked(bool(state.get("wrap")))
         targets = {"main_split": self.main_split.restoreState, "maps_split": self.maps_split.restoreState,
                    "right_split": self.right_split.restoreState,

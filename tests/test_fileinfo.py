@@ -154,14 +154,19 @@ def test_file_kind(name, kind):
 
 
 def test_filters():
-    from dww_launcher.fileinfo import DEFAULT_FILTER, matches_filter
+    from dww_launcher.fileinfo import (
+        DEFAULT_HIDDEN, DEMO_EXTENSIONS, FILE_CATEGORIES, IMAGE_EXTENSIONS, MOD_EXTENSIONS, TEXT_EXTENSIONS,
+        filter_key, is_shown, normalize_hidden,
+    )
 
-    assert DEFAULT_FILTER == "doom_text_images"
-    assert all(matches_filter(n, DEFAULT_FILTER) for n in ("a.wad", "a.LMP", "a.deh", "a.txt", "a.PNG", "a.gif"))
-    assert not matches_filter("a.mp3", DEFAULT_FILTER)
-    assert matches_filter("a.mp3", "all") and matches_filter("noext", "all")
-    assert matches_filter("a.pk3", "wads") and not matches_filter("a.lmp", "wads")
-    assert matches_filter("a.txt", "bogus")  # unknown filters fall back to the default
+    assert set().union(*(set(e) for _k, _l, e in FILE_CATEGORIES)) == \
+        MOD_EXTENSIONS | DEMO_EXTENSIONS | TEXT_EXTENSIONS | IMAGE_EXTENSIONS
+    assert filter_key("A.WAD") == ".wad" and filter_key("a.mp3") == "other" and filter_key("noext") == "other"
+    assert all(is_shown(n, DEFAULT_HIDDEN) for n in ("a.wad", "a.LMP", "a.deh", "a.txt", "a.PNG", "a.gif"))
+    assert not is_shown("a.mp3", DEFAULT_HIDDEN)
+    assert is_shown("a.mp3", set()) and not is_shown("a.pk3", {".pk3"})
+    assert normalize_hidden(None) == {"other"} and normalize_hidden("x") == {"other"}
+    assert normalize_hidden([".wad", ".zzz", None]) == {".wad"} and normalize_hidden([]) == set()
 
 
 def test_read_text_preview(tmp_path):

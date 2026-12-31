@@ -55,15 +55,16 @@ you left it.
 
 - **File table** of files and folders. Columns: type, number of levels (or a demo's starting map
   and skill), game or IWAD, demo length, size and date. Click a heading to sort.
-- **Show** (under the table) picks which files are listed, in any letter case; folders are always
-  shown. The choice is remembered.
-  - **Doom, text and image files** (the default): `.wad`, `.pwd`, `.pk3`, `.lmp`, `.deh`, `.bex`,
-    text files (`.txt`, `.md`, `.nfo`, `.diz`, `.cfg`, `.ini`, `.log`) and images (`.png`, `.jpg`,
-    `.jpeg`, `.gif`, `.bmp`, `.webp`)
-  - **Doom files only**, **WADs and PK3s**, **Demos**, **DeHackEd patches**, **Text files**,
-    **Images**, and **All files**
-  - Showing a file in the browser from elsewhere in the launcher switches the filter if the file
-    would otherwise be hidden.
+- **Files ▾** (under the table) picks which files are listed, like the map preview's Things
+  filter: tick or untick a category (WADs, PK3s, Demos, DeHackEd patches, Text files, Images,
+  Other files), or expand it to switch single extensions (e.g. `.pwd`, `.txt`) on or off. Counts
+  show how many of each are in the folder, hidden ones included. **Show all**, **Hide all** and
+  **Defaults** (everything except Other files) are at the top. Folders are always shown; the
+  status line says how many files the filter hides, and the choice is remembered.
+  - Text files are `.txt`, `.md`, `.nfo`, `.diz`, `.cfg`, `.ini` and `.log`; images are `.png`,
+    `.jpg`, `.jpeg`, `.gif`, `.bmp` and `.webp`. Extensions are matched in any letter case.
+  - Showing a hidden file from elsewhere in the launcher (e.g. **Show in File Browser**) switches
+    its extension back on.
 - **Double-click:** a PWAD/PK3/DEH is added to the mods list, an IWAD becomes the IWAD, a demo is
   played with the current settings, and a folder is opened. Right-click for the same actions on
   several files at once, plus Copy Path and **Add to Submission Zip** (demos and WADs).
@@ -81,7 +82,7 @@ you left it.
   line wrapping, and images scaled to fit (small images are enlarged in whole steps so pixel art
   stays sharp). Selecting a text file or image switches to it. Text is read as UTF-8, or as the DOS
   character set (code page 437) used by many old Doom text files; only the first 1 MB is shown.
-  With **All files**, other files that look like text are shown too.
+  With **Other files** ticked, other files that look like text are shown too.
 - **Maps tab** (WADs and PK3s with levels): an automap-style preview with exits highlighted, and
   statistics: things, monsters on UV, secrets, exit and secret-exit lines, keys, weapons, player
   starts, line/side/vertex/sector counts and map size. Doom, Hexen and UDMF maps are supported.

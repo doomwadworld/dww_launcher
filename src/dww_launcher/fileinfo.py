@@ -24,18 +24,19 @@ TEXT_EXTENSIONS = {".txt", ".md", ".nfo", ".diz", ".cfg", ".ini", ".log"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 VIEWABLE_TEXT_EXTENSIONS = TEXT_EXTENSIONS | DEH_EXTENSIONS  # shown on the Contents tab
 
-# File browser filters: (key, label, extensions or None for every file). The first is the default.
-FILE_FILTERS = [
-    ("doom_text_images", "Doom, text and image files", DOOM_EXTENSIONS | TEXT_EXTENSIONS | IMAGE_EXTENSIONS),
-    ("doom", "Doom files only", DOOM_EXTENSIONS),
-    ("wads", "WADs and PK3s (.wad, .pwd, .pk3)", WAD_EXTENSIONS | PK3_EXTENSIONS),
-    ("demos", "Demos (.lmp)", DEMO_EXTENSIONS),
-    ("deh", "DeHackEd patches (.deh, .bex)", DEH_EXTENSIONS),
-    ("text", "Text files", TEXT_EXTENSIONS),
-    ("images", "Images", IMAGE_EXTENSIONS),
-    ("all", "All files", None),
+# File browser filter: categories of extensions, each of which can be shown or hidden, plus
+# "other" for every file not in a category. The default hides only the other files.
+FILE_CATEGORIES = [
+    ("wads", "WADs", [".wad", ".pwd"]),
+    ("pk3s", "PK3s", [".pk3"]),
+    ("demos", "Demos", [".lmp"]),
+    ("deh", "DeHackEd patches", [".deh", ".bex"]),
+    ("text", "Text files", [".txt", ".md", ".nfo", ".diz", ".cfg", ".ini", ".log"]),
+    ("images", "Images", [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"]),
 ]
-DEFAULT_FILTER = FILE_FILTERS[0][0]
+OTHER_FILES = "other"
+DEFAULT_HIDDEN = frozenset({OTHER_FILES})
+_CATEGORY_OF = {e: key for key, _label, exts in FILE_CATEGORIES for e in exts}
 TEXT_PREVIEW_LIMIT = 1024 * 1024  # bytes of a text file shown on the Contents tab
 
 _STD_MAP = re.compile(r"^(E[1-9]M[1-9]|MAP\d\d)$")
@@ -65,17 +66,23 @@ def is_mod_file(path: str | Path) -> bool:
     return ext(path) in MOD_EXTENSIONS
 
 
-def filter_extensions(key: str) -> set[str] | None:
-    """The extensions a browser filter shows (None: every file). Unknown keys give the default."""
-    for k, _label, extensions in FILE_FILTERS:
-        if k == key:
-            return extensions
-    return FILE_FILTERS[0][2]
+def filter_key(path: str | Path) -> str:
+    """What hides or shows a file in the browser: its extension, or "other"."""
+    e = ext(path)
+    return e if e in _CATEGORY_OF else OTHER_FILES
 
 
-def matches_filter(path: str | Path, key: str) -> bool:
-    extensions = filter_extensions(key)
-    return extensions is None or ext(path) in extensions
+def is_shown(path: str | Path, hidden) -> bool:
+    """Whether the browser lists a file, given the hidden extensions (and maybe "other")."""
+    return filter_key(path) not in hidden
+
+
+def normalize_hidden(value) -> set[str]:
+    """Hidden filter keys from the settings file; anything unusable gives the default."""
+    if not isinstance(value, (list, tuple, set)):
+        return set(DEFAULT_HIDDEN)
+    known = set(_CATEGORY_OF) | {OTHER_FILES}
+    return {v for v in value if isinstance(v, str) and v in known}
 
 
 def looks_like_text(data: bytes) -> bool:
