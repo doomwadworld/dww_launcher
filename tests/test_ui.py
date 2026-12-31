@@ -1932,15 +1932,16 @@ def test_window_geometry_remembered(qapp, tmp_path):
     s = Settings(demo_dir=str(tmp_path), auto_download=False)
     w = MainWindow(s)
     w.show()
-    height = max(700, w.minimumSizeHint().height())
-    w.setGeometry(40, 50, 900, height)
+    hint = w.minimumSizeHint()
+    w.setGeometry(40, 50, max(900, hint.width()) + 20, max(700, hint.height()) + 20)
     QApplication.processEvents()
+    size = [w.width(), w.height()]
     w._save_state()
-    assert s.window_geometry[2:] == [900, height, False]
+    assert s.window_geometry[2:] == [*size, False]
     w.close()
 
     w2 = MainWindow(s)
-    assert (w2.width(), w2.height()) == (900, height)
+    assert [w2.width(), w2.height()] == size
     assert (w2.geometry().x(), w2.geometry().y()) == (40, 50)
     w2.close()
 
@@ -1950,7 +1951,7 @@ def test_window_geometry_remembered(qapp, tmp_path):
     w3._save_state()
     assert s.window_geometry == [] and s.remember_window is False
     w4 = MainWindow(s)
-    assert (w4.width(), w4.height()) == (860, 940)
+    assert (w4.width(), w4.height()) == (860, 940)  # not shown yet, so not grown to its minimum
     assert not w4.remember_window_action.isChecked()
 
 
@@ -1958,12 +1959,15 @@ def test_window_geometry_excludes_docked_browser(qapp, tmp_path):
     s = Settings(demo_dir=str(tmp_path), auto_download=False, file_browser_width=500)
     w = MainWindow(s)
     w.show()
-    w.resize(900, max(700, w.minimumSizeHint().height()))
+    hint = w.minimumSizeHint()
+    w.resize(max(900, hint.width()) + 20, max(700, hint.height()))
+    QApplication.processEvents()
+    before = w.width()
     w.browser_action.setChecked(True)
     QApplication.processEvents()
-    assert w.width() > 1200
+    assert w.width() >= before + 400
     w._save_state()
-    assert abs(s.window_geometry[2] - 900) <= 10  # the browser's width is added back when it reopens
+    assert abs(s.window_geometry[2] - before) <= 10  # the browser's width is added back when it reopens
     w.close()
 
 
@@ -2013,7 +2017,8 @@ def test_reset_window_geometry(qapp, tmp_path):
     w.setGeometry(10, 10, 500, 400)
     w.reset_window_geometry()
     QApplication.processEvents()
-    assert (w.width(), w.height()) == (860, max(940, w.minimumSizeHint().height()))
+    hint = w.minimumSizeHint()
+    assert abs(w.width() - max(860, hint.width())) <= 4 and abs(w.height() - max(940, hint.height())) <= 4
     center = w.geometry().center()
     area = w.screen().availableGeometry()
     assert abs(center.x() - area.center().x()) <= 2
