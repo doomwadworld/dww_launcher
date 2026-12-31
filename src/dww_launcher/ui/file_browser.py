@@ -382,7 +382,7 @@ class FileBrowser(QWidget):
         self.status = QLabel()
         self.status.setStyleSheet("color: gray;")
         self.files_button = QToolButton()
-        self.files_button.setText("Files ▾")
+        self.files_button.setText("Filters ▾")
         self.files_button.setToolTip("Choose which kinds of files are listed")
         self.files_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.files_menu = QMenu(self.files_button)
@@ -393,8 +393,8 @@ class FileBrowser(QWidget):
         self.files_button.setMenu(self.files_menu)
         self.type_filter.changed.connect(lambda: self.refresh() if self.directory else None)
         status_row = QHBoxLayout()
-        status_row.addWidget(self.status, 1)
         status_row.addWidget(self.files_button)
+        status_row.addWidget(self.status, 1)
 
         top = QWidget()
         top_layout = QVBoxLayout(top)
@@ -581,7 +581,7 @@ class FileBrowser(QWidget):
         files = [p for p in entries if not p.is_dir()]
         self.status.setText(f"{len(files)} file(s), {len(entries) - len(files)} folder(s)"
                             + (f", {hidden_count} hidden by the filter" if hidden_count else ""))
-        self.files_button.setText("Files ▾" if hidden == set(DEFAULT_HIDDEN) else "Files (filtered) ▾")
+        self.files_button.setText("Filters ▾" if hidden == set(DEFAULT_HIDDEN) else "Filters (changed) ▾")
         if files:
             QThreadPool.globalInstance().start(_ScanJob(self._generation, files, self._signals, self))
         self._show_details(None)

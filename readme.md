@@ -49,13 +49,14 @@ playing back and packaging demos.
 
 ### File browser
 
-**File Browser ▸** on the right of the toolbar (or **Ctrl+B**) slides out a panel on the right.
+**File Browser ▸** on the right of the toolbar (or **Ctrl+B**) slides out a panel on the right;
+the button then reads **◂ File Browser** and slides it back in.
 **⧉ Detach** moves it into a window of its own (**⇤ Attach** puts it back); it reopens the way
 you left it.
 
 - **File table** of files and folders. Columns: type, number of levels (or a demo's starting map
   and skill), game or IWAD, demo length, size and date. Click a heading to sort.
-- **Files ▾** (under the table) picks which files are listed, like the map preview's Things
+- **Filters ▾** (under the table, on the left) picks which files are listed, like the map preview's Things
   filter: tick or untick a category (WADs, PK3s, Demos, DeHackEd patches, Text files, Images,
   Other files), or expand it to switch single extensions (e.g. `.pwd`, `.txt`) on or off. Counts
   show how many of each are in the folder, hidden ones included. **Show all**, **Hide all** and
@@ -137,7 +138,7 @@ you left it.
 The tab has two columns: the entry, Hall of Fame/Shame, Comments and Notes for DWW on the left,
 and the text file and the files to zip on the right.
 
-- **Create Text File** writes `[zip file name].txt` to the text file folder, which can follow
+- **Create Text File** needs something written in Why?, Comments or Notes for DWW. It writes `[zip file name].txt` to the text file folder, which can follow
   the demo folder or be set separately, and adds it to the files to zip (replacing any other text
   file there). Each section starts with a label:
 
@@ -155,9 +156,11 @@ and the text file and the files to zip on the right.
   right-click menu. Allowed: demos (`.lmp`), WADs (`.wad`, `.pwd`, `.pk3`), one text file (`.txt`)
   and one image for a custom YouTube thumbnail (`.png`, `.jpg`, `.gif`, `.bmp`, `.webp`). Other
   files, a second text file or image, and duplicate file names are refused with a note under the
-  list.
+  list. WADs only need to be included if the mod needs files it doesn't contain itself (e.g.
+  custom textures or sounds from another release).
 - **Create Zip File…** asks where to save the zip (named after the entry, or the demos) and zips
   the listed files. It needs at least one demo in the list.
+- **Submit → Go to Discord** opens the DWW Discord server (the same link as in About).
 
 ### Spreadsheet data
 

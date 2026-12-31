@@ -265,11 +265,14 @@ def test_submission_lookup_status(qapp, sheet_window):
     w.entry_edit.setText("levels/doom/Ports/0-9/007ltsd")
     assert "Matched: 007ltsd" in w.entry_status.text()
     assert "Already played" not in w.entry_status.text()
+    assert not w.create_txt_button.isEnabled()  # nothing written yet
+    w.comments_edit.setPlainText("UV max")
     assert w.create_txt_button.isEnabled()
 
 
 def test_hall_of_fame_rules(qapp, sheet_window):
     w = sheet_window
+    w.comments_edit.setPlainText("UV max")
     assert w.create_txt_button.isEnabled()
     w.hof_check.setChecked(True)
     assert not w.create_txt_button.isEnabled() and not w.create_zip_button.isEnabled()
@@ -627,6 +630,7 @@ def test_txt_dir_follows_demo_dir(qapp, sheet_window, tmp_path, monkeypatch, no_
     assert w.txt_dir_edit.text() == str(other)
 
     w.entry_edit.setText("12000")
+    w.comments_edit.setPlainText("hi")
     w._create_text_file()
     assert (other / "fresh.txt").read_text().startswith("Entry: 12000\nHoF/HoS: N/A\n")
     assert w.settings.txt_dir == str(other) and not w.settings.txt_dir_same_as_demo
@@ -878,7 +882,7 @@ def test_browser_filters(qapp, browse_dir, hidden, expected):
     assert fb.status.text().startswith(f"{shown_files} file(s), 1 folder(s)")
     if shown_files < 9:
         assert f"{9 - shown_files} hidden by the filter" in fb.status.text()
-    assert fb.files_button.text() == ("Files ▾" if hidden == {"other"} else "Files (filtered) ▾")
+    assert fb.files_button.text() == ("Filters ▾" if hidden == {"other"} else "Filters (changed) ▾")
     fb.stop()
 
 
@@ -1845,3 +1849,60 @@ def test_drag_from_browser_to_lists(qapp, sheet_window, tmp_path):
     assert sorted(Path(p).name for p in w.submission_files()) == ["mod.wad", "run.lmp"]
     assert "patch.deh" in w.zip_status.text()
     assert w.create_zip_button.isEnabled()
+
+
+def test_text_file_needs_text(qapp, sheet_window, no_dialogs):
+    w = sheet_window
+    w.entry_edit.setText("12493")
+    assert not w.create_txt_button.isEnabled()
+    assert '"Why?", Comments or Notes for DWW' in w.create_txt_button.toolTip()
+    w._create_text_file()  # does nothing
+    assert not (Path(w.txt_dir_edit.text()) / "zzsketch.txt").exists() and w.submission_files() == []
+    for edit in (w.why_edit, w.comments_edit, w.notes_edit):
+        edit.setPlainText("   \n")
+        assert not w.create_txt_button.isEnabled()  # whitespace doesn't count
+        edit.setPlainText("something")
+        assert w.create_txt_button.isEnabled()
+        edit.setPlainText("")
+
+
+def test_submit_section_and_wad_hint(qapp, sheet_window, monkeypatch):
+    from PySide6.QtWidgets import QGroupBox
+
+    import dww_launcher.ui.main_window as mw
+
+    w = sheet_window
+    opened = []
+    monkeypatch.setattr(mw, "open_url", lambda u: opened.append(u) or True)
+    boxes = [b for b in w.submission_split.widget(1).findChildren(QGroupBox)]
+    assert [b.title() for b in boxes] == ["Text File", "Files to Zip", "Submit"]
+    assert boxes[2].isAncestorOf(w.discord_button) and w.discord_button.text() == "Go to Discord"
+    w.discord_button.click()
+    assert opened == [mw.DISCORD_URL] == ["https://discord.com/invite/aUsWnqaePy"]
+    hints = [l.text() for l in boxes[1].findChildren(QLabel)]
+    assert any("Only add WADs if the mod needs files it doesn't include" in h for h in hints)
+
+
+def test_browser_button_arrow(qapp, sheet_window):
+    w = sheet_window
+    w.show()
+    assert w.browser_action.text() == "File Browser ▸"
+    w.browser_action.setChecked(True)
+    assert w.browser_action.text() == "◂ File Browser"
+    w.view_browser_action.setChecked(False)
+    assert w.browser_action.text() == "File Browser ▸"
+    w.close()
+
+
+def test_filters_button_left(qapp, browse_dir):
+    from dww_launcher.ui.file_browser import FileBrowser
+
+    fb = FileBrowser()
+    fb.resize(700, 600)
+    fb.show()
+    fb.set_directory(browse_dir)
+    wait_for_scan(fb)
+    assert fb.files_button.text() == "Filters ▾"
+    assert fb.files_button.geometry().x() < fb.status.geometry().x()
+    assert fb.files_button.mapTo(fb, fb.files_button.rect().topLeft()).x() < 20
+    fb.stop()

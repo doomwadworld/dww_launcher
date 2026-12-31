@@ -117,9 +117,15 @@ SUBMISSION_FILES_TOOLTIP = (
     "Files that go into the submission zip:\n"
     "- at least one demo (.lmp)\n"
     "- optionally the text file (one), a custom YouTube thumbnail image (one), and WADs\n"
+    "  (WADs only if the mod needs files it doesn't include, e.g. textures or sounds from elsewhere)\n"
     "Drop files here, use Add Files…, or right-click files in the file browser.")
 YOUTUBE_URL = "https://www.youtube.com/@DOOMWADWorld"
 DISCORD_URL = "https://discord.com/invite/aUsWnqaePy"
+BROWSER_CLOSED_TEXT = "File Browser ▸"
+BROWSER_OPEN_TEXT = "◂ File Browser"
+WAD_HINT = ("Only add WADs if the mod needs files it doesn't include itself, e.g. custom textures or "
+            "sounds from another release.")
+NO_TEXT_REASON = 'Write something in "Why?", Comments or Notes for DWW first.'
 GITHUB_URL = "https://github.com/doomwadworld/dww_launcher"
 DEFAULT_COMPLEVEL = 3  # Ultimate Doom
 BROWSER_WIDTH = 640  # default width of the file browser panel (then remembered)
@@ -529,11 +535,13 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(spacer)
-        self.browser_action = QAction("File Browser ▸", self, checkable=True)
+        self.browser_action = QAction(BROWSER_CLOSED_TEXT, self, checkable=True)
         self.browser_action.setShortcut("Ctrl+B")
         self.browser_action.setToolTip("Show or hide the file browser (Ctrl+B)")
         self.browser_action.toggled.connect(self.set_file_browser_visible)
         self.browser_action.toggled.connect(self.view_browser_action.setChecked)
+        self.browser_action.toggled.connect(
+            lambda on: self.browser_action.setText(BROWSER_OPEN_TEXT if on else BROWSER_CLOSED_TEXT))
         toolbar.addAction(self.browser_action)
 
     def _build_submission_tab(self) -> QWidget:
@@ -614,7 +622,7 @@ class MainWindow(QMainWindow):
 
         for widget in (self.hof_check, self.hos_check):
             widget.toggled.connect(self._update_submission_state)
-        for edit in (self.why_edit, self.comments_edit):
+        for edit in (self.why_edit, self.comments_edit, self.notes_edit):
             edit.textChanged.connect(self._update_submission_state)
         return tab
 
@@ -679,7 +687,7 @@ class MainWindow(QMainWindow):
         self.zip_status.hide()
         files_layout.addWidget(self.zip_status)
         hint = QLabel("At least one demo is required. Optional: the text file, one image for a custom "
-                      "YouTube thumbnail, and WADs.")
+                      "YouTube thumbnail, and WADs.\n" + WAD_HINT)
         hint.setWordWrap(True)
         hint.setStyleSheet("color: gray;")
         files_layout.addWidget(hint)
@@ -690,6 +698,15 @@ class MainWindow(QMainWindow):
         zip_row.addWidget(self.create_zip_button)
         files_layout.addLayout(zip_row)
         layout.addWidget(files_box, 1)
+
+        submit_box = QGroupBox("Submit")
+        submit_layout = QHBoxLayout(submit_box)
+        self.discord_button = QPushButton("Go to Discord")
+        self.discord_button.setToolTip(f"Open the DWW Discord server to send your submission\n{DISCORD_URL}")
+        self.discord_button.clicked.connect(lambda: open_url(DISCORD_URL))
+        submit_layout.addWidget(self.discord_button)
+        submit_layout.addStretch()
+        layout.addWidget(submit_box)
         return right
 
     @staticmethod
@@ -1345,13 +1362,19 @@ class MainWindow(QMainWindow):
             reasons.append(f'{self._hall()} is checked: explain why in the "Why?" box.')
         if self._lookup.blocked:
             reasons.append(self._lookup.message)
+        txt_reasons = list(reasons)
+        if not self._has_submission_text():
+            txt_reasons.append(NO_TEXT_REASON)
         zip_reasons = list(reasons)
         if not any(submission_kind(p) == "demo" for p in self.submission_files()):
             zip_reasons.append("Add at least one demo (.lmp) file to the files to zip.")
         for button, why_not, default in ((self.create_zip_button, zip_reasons, ZIP_TOOLTIP),
-                                         (self.create_txt_button, reasons, TXT_TOOLTIP)):
+                                         (self.create_txt_button, txt_reasons, TXT_TOOLTIP)):
             button.setEnabled(not why_not)
             button.setToolTip("\n".join(why_not) if why_not else default)
+
+    def _has_submission_text(self) -> bool:
+        return any(e.toPlainText().strip() for e in (self.why_edit, self.comments_edit, self.notes_edit))
 
     def _submission_text(self) -> str:
         return submission_text(identifier_line(self.entry_edit.text(), self._lookup), self._hall(),
@@ -1362,6 +1385,8 @@ class MainWindow(QMainWindow):
         return ensure_suffix(self.txt_name_edit.text().strip() or fallback, ".txt")
 
     def _create_text_file(self) -> None:
+        if not self.create_txt_button.isEnabled():
+            return
         name = self._txt_name(self._zip_base_name())
         target = Path(self.txt_dir_edit.text() or self.demo_dir_edit.text()) / name
         if target.exists() and QMessageBox.question(
