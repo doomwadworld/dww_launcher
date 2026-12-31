@@ -1756,13 +1756,16 @@ class MainWindow(QMainWindow):
         if self.isMaximized() or self.isFullScreen():
             self.showNormal()
         area = self.screen().availableGeometry()
-        width, height = DEFAULT_WINDOW_SIZE
+        content = self.centralWidget().minimumSizeHint()
+        width, height = max(DEFAULT_WINDOW_SIZE[0], content.width()), DEFAULT_WINDOW_SIZE[1]
         docked = self.browser_dock.isVisible() and not self.browser_dock.isFloating()
         if docked:
             self._width_before_browser = width
             width += self._browser_panel_width()
             self._width_with_browser = width
-        rect = QRect(0, 0, width, height)
+        # Centre the size the window will really have (it can't be smaller than its minimum).
+        hint = self.minimumSizeHint()
+        rect = QRect(0, 0, max(width, hint.width()), max(height, hint.height()))
         rect.moveCenter(area.center())
         self.setGeometry(self._fit_to(rect, area))
         self.settings.file_browser_float_geometry = []

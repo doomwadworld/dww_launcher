@@ -2061,3 +2061,17 @@ def test_double_click_adds_to_zip_on_submission_tab(qapp, sheet_window, tmp_path
     assert w.submission_files() == [str(tmp_path / "run.lmp")] and len(played) == 1
     double_click("patch.deh")  # not submittable: the usual action
     assert mods == [str(tmp_path / "patch.deh")] and len(w.submission_files()) == 1
+
+
+def test_reset_window_geometry_centres_when_minimum_is_larger(qapp, tmp_path):
+    # As on Windows, where larger fonts make the window's minimum width more than the default.
+    w = MainWindow(Settings(demo_dir=str(tmp_path), auto_download=False))
+    w.centralWidget().setMinimumWidth(1100)
+    w.show()
+    w.setGeometry(10, 10, 1200, 1000)
+    w.reset_window_geometry()
+    QApplication.processEvents()
+    area = w.screen().availableGeometry()
+    assert w.width() >= 1100
+    assert abs(w.geometry().center().x() - area.center().x()) <= 2
+    w.close()
