@@ -20,6 +20,23 @@ DEMO_EXTENSIONS = {".lmp"}
 DEH_EXTENSIONS = {".deh", ".bex"}
 DOOM_EXTENSIONS = WAD_EXTENSIONS | PK3_EXTENSIONS | DEMO_EXTENSIONS | DEH_EXTENSIONS
 MOD_EXTENSIONS = WAD_EXTENSIONS | PK3_EXTENSIONS | DEH_EXTENSIONS
+TEXT_EXTENSIONS = {".txt", ".md", ".nfo", ".diz", ".cfg", ".ini", ".log"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+VIEWABLE_TEXT_EXTENSIONS = TEXT_EXTENSIONS | DEH_EXTENSIONS  # shown on the Contents tab
+
+# File browser filters: (key, label, extensions or None for every file). The first is the default.
+FILE_FILTERS = [
+    ("doom_text_images", "Doom, text and image files", DOOM_EXTENSIONS | TEXT_EXTENSIONS | IMAGE_EXTENSIONS),
+    ("doom", "Doom files only", DOOM_EXTENSIONS),
+    ("wads", "WADs and PK3s (.wad, .pwd, .pk3)", WAD_EXTENSIONS | PK3_EXTENSIONS),
+    ("demos", "Demos (.lmp)", DEMO_EXTENSIONS),
+    ("deh", "DeHackEd patches (.deh, .bex)", DEH_EXTENSIONS),
+    ("text", "Text files", TEXT_EXTENSIONS),
+    ("images", "Images", IMAGE_EXTENSIONS),
+    ("all", "All files", None),
+]
+DEFAULT_FILTER = FILE_FILTERS[0][0]
+TEXT_PREVIEW_LIMIT = 1024 * 1024  # bytes of a text file shown on the Contents tab
 
 _STD_MAP = re.compile(r"^(E[1-9]M[1-9]|MAP\d\d)$")
 
@@ -46,6 +63,75 @@ def is_doom_file(path: str | Path) -> bool:
 
 def is_mod_file(path: str | Path) -> bool:
     return ext(path) in MOD_EXTENSIONS
+
+
+def filter_extensions(key: str) -> set[str] | None:
+    """The extensions a browser filter shows (None: every file). Unknown keys give the default."""
+    for k, _label, extensions in FILE_FILTERS:
+        if k == key:
+            return extensions
+    return FILE_FILTERS[0][2]
+
+
+def matches_filter(path: str | Path, key: str) -> bool:
+    extensions = filter_extensions(key)
+    return extensions is None or ext(path) in extensions
+
+
+def looks_like_text(data: bytes) -> bool:
+    """True for data with no NUL bytes and mostly printable characters."""
+    if b"\0" in data:
+        return False
+    if not data:
+        return True
+    controls = sum(1 for b in data if b < 32 and b not in (9, 10, 12, 13, 26, 27))
+    return controls / len(data) < 0.05
+
+
+def decode_text(data: bytes) -> str:
+    """UTF-8 if it decodes, else code page 437 (the DOS character set of many old Doom text files)."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp437")
+
+
+def read_text_preview(path: str | Path, limit: int = TEXT_PREVIEW_LIMIT) -> tuple[str, bool] | None:
+    """A text file's contents (at most ``limit`` bytes) and whether it was cut short.
+
+    None if the file doesn't look like text."""
+    with open(path, "rb") as f:
+        data = f.read(limit + 1)
+    truncated = len(data) > limit
+    data = data[:limit]
+    if not looks_like_text(data[:65536]):
+        return None
+    if truncated:  # don't cut a UTF-8 character in half
+        for cut in range(0, 4):
+            try:
+                data[:len(data) - cut].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            data = data[:len(data) - cut]
+            break
+    return decode_text(data).replace("\r\n", "\n").replace("\r", "\n"), truncated
+
+
+def file_kind(path: str | Path) -> str:
+    """The Type column for a file, from its extension alone."""
+    e = ext(path)
+    if e in WAD_EXTENSIONS:
+        return "WAD"
+    named = {".lmp": "Demo", ".pk3": "PK3", ".deh": "DeHackEd", ".bex": "DeHackEd"}
+    if e in named:
+        return named[e]
+    if e in TEXT_EXTENSIONS:
+        return "Text"
+    if e in IMAGE_EXTENSIONS:
+        return "Image"
+    return e[1:].upper() + " file" if e else "File"
 
 
 def human_size(n: int) -> str:
@@ -96,8 +182,7 @@ def quick_summary(path: Path) -> FileSummary:
         return FileSummary(path, "?", error=str(exc))
     if path.is_dir():
         return FileSummary(path, "Folder", mtime=st.st_mtime)
-    kind = {".lmp": "Demo", ".pk3": "PK3", ".deh": "DeHackEd", ".bex": "DeHackEd"}.get(ext(path), "WAD")
-    return FileSummary(path, kind, size=st.st_size, mtime=st.st_mtime)
+    return FileSummary(path, file_kind(path), size=st.st_size, mtime=st.st_mtime)
 
 
 def summarize(path: str | Path) -> FileSummary:
@@ -368,6 +453,31 @@ def _deh_details(path: Path) -> Section:
     ])
 
 
+def _text_details(path: Path) -> Section:
+    preview = read_text_preview(path)
+    if preview is None:
+        return ("Text", [("Contents", "Not plain text")])
+    text, truncated = preview
+    rows = [("Lines", f"{text.count(chr(10)) + (0 if text.endswith(chr(10)) or not text else 1)}"
+                      + (" (in the first 1 MB)" if truncated else "")),
+            ("Characters", f"{len(text)}" + ("+" if truncated else ""))]
+    return ("Text", rows)
+
+
+def _image_details(path: Path) -> Section:
+    from PySide6.QtGui import QImageReader  # only needed here
+
+    reader = QImageReader(str(path))
+    size = reader.size()
+    fmt = bytes(reader.format().data()).decode(errors="replace").upper()
+    if not size.isValid():
+        return ("Image", [("Format", fmt or "-"), ("Problem", reader.errorString() or "Can't read the image")])
+    rows = [("Format", fmt or "-"), ("Dimensions", f"{size.width()} × {size.height()} pixels")]
+    if reader.supportsAnimation() and reader.imageCount() > 1:
+        rows.append(("Frames", str(reader.imageCount())))
+    return ("Image", rows)
+
+
 def details(path: str | Path) -> list[Section]:
     """Property sections for the Detail tab: General, then format-specific information."""
     path = Path(path)
@@ -388,6 +498,10 @@ def details(path: str | Path) -> list[Section]:
             sections.append(_demo_details(path))
         elif e in DEH_EXTENSIONS:
             sections.append(_deh_details(path))
+        elif e in TEXT_EXTENSIONS:
+            sections.append(_text_details(path))
+        elif e in IMAGE_EXTENSIONS:
+            sections.append(_image_details(path))
     except (WadError, DemoError, MapError, zipfile.BadZipFile, OSError, ValueError) as exc:
         sections.append(("Problem", [("Error", str(exc))]))
     return sections

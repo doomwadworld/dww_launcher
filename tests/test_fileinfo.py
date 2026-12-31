@@ -141,3 +141,37 @@ def test_totals_count_udmf_and_hexen():
     assert totals == {"things": 3, "monsters": 1, "secrets": 1, "linedefs": 2, "sidedefs": 3,
                       "vertices": 3, "sectors": 2}
     assert largest == ("MAP07", 2)
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("a.wad", "WAD"), ("a.LMP", "Demo"), ("a.pk3", "PK3"), ("a.bex", "DeHackEd"), ("a.TXT", "Text"),
+    ("a.jpeg", "Image"), ("a.mp3", "MP3 file"), ("Makefile", "File"),
+])
+def test_file_kind(name, kind):
+    from dww_launcher.fileinfo import file_kind
+
+    assert file_kind(name) == kind
+
+
+def test_filters():
+    from dww_launcher.fileinfo import DEFAULT_FILTER, matches_filter
+
+    assert DEFAULT_FILTER == "doom_text_images"
+    assert all(matches_filter(n, DEFAULT_FILTER) for n in ("a.wad", "a.LMP", "a.deh", "a.txt", "a.PNG", "a.gif"))
+    assert not matches_filter("a.mp3", DEFAULT_FILTER)
+    assert matches_filter("a.mp3", "all") and matches_filter("noext", "all")
+    assert matches_filter("a.pk3", "wads") and not matches_filter("a.lmp", "wads")
+    assert matches_filter("a.txt", "bogus")  # unknown filters fall back to the default
+
+
+def test_read_text_preview(tmp_path):
+    from dww_launcher.fileinfo import read_text_preview
+
+    f = tmp_path / "a.txt"
+    f.write_bytes("é".encode() * 10)  # 20 bytes
+    assert read_text_preview(f) == ("é" * 10, False)
+    assert read_text_preview(f, limit=5) == ("éé", True)  # not cut inside a character
+    f.write_bytes(b"\x00\x01binary")
+    assert read_text_preview(f) is None
+    f.write_bytes(b"")
+    assert read_text_preview(f) == ("", False)

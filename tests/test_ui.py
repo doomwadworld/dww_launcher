@@ -835,7 +835,10 @@ def test_browser_lists_doom_files(qapp, browse_dir):
     fb.set_directory(browse_dir)
     wait_for_scan(fb)
     rows = browser_rows(fb)
-    assert set(rows) == {"sub", "MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh"}
+    # Default filter: Doom files plus text and images (not other files).
+    assert fb.file_filter() == "doom_text_images"
+    assert set(rows) == {"sub", "MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt"}
+    assert rows["readme.txt"][1] == "Text"
     assert rows["MULTI.WAD"][1:4] == ["PWAD", "3", "Doom II"]
     assert rows["game.wad"][1:4] == ["IWAD", "2", "Doom (shareware)"]
     assert rows["pack.Pk3"][1:3] == ["PK3", "1"]
@@ -845,6 +848,111 @@ def test_browser_lists_doom_files(qapp, browse_dir):
     fb.table.sortByColumn(5, Qt.SortOrder.DescendingOrder)  # size, numerically
     sizes = [fb.table.item(r, 5).data(Qt.ItemDataRole.UserRole + 1) for r in range(fb.table.rowCount())]
     assert sizes == sorted(sizes, reverse=True)
+    fb.stop()
+
+
+@pytest.mark.parametrize("key,expected", [
+    ("doom", {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh"}),
+    ("wads", {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3"}),
+    ("demos", {"RUN.LMP"}),
+    ("deh", {"fix.deh"}),
+    ("text", {"readme.txt"}),
+    ("images", {"shot.PNG"}),
+    ("all", {"MULTI.WAD", "single.pwd", "game.wad", "pack.Pk3", "RUN.LMP", "fix.deh", "readme.txt", "song.mp3",
+             "shot.PNG"}),
+])
+def test_browser_filters(qapp, browse_dir, key, expected):
+    from PySide6.QtGui import QImage
+
+    from dww_launcher.ui.file_browser import FileBrowser
+
+    QImage(4, 4, QImage.Format.Format_RGB32).save(str(browse_dir / "shot.PNG"))
+    fb = FileBrowser()
+    fb.set_directory(browse_dir)
+    fb.set_file_filter(key)  # refreshes
+    wait_for_scan(fb)
+    assert set(browser_rows(fb)) == expected | {"sub"}  # folders always
+    labels = [fb.filter_combo.itemText(i) for i in range(fb.filter_combo.count())]
+    assert labels[0] == "Doom, text and image files" and labels[-1] == "All files"
+    if key == "all":
+        assert browser_rows(fb)["song.mp3"][1] == "MP3 file"
+    fb.stop()
+
+
+def test_browser_filter_persists(qapp, browse_dir):
+    from dww_launcher.ui.file_browser import FileBrowser
+
+    fb = FileBrowser()
+    fb.set_file_filter("demos")
+    fb.wrap_check.setChecked(True)
+    state = fb.save_state()
+    other = FileBrowser()
+    other.restore_state(state)
+    assert other.file_filter() == "demos" and other.wrap_check.isChecked()
+    other.restore_state({"filter": "nonsense"})
+    assert other.file_filter() == "doom_text_images"
+
+
+def test_browser_contents_tab(qapp, browse_dir):
+    from PySide6.QtGui import QImage
+
+    from dww_launcher.ui.file_browser import CONTENTS_TAB, DETAILS_TAB, MAPS_TAB, FileBrowser
+
+    (browse_dir / "readme.txt").write_bytes("Title: Test\r\nAuthor: \u00c5sa\r\n".encode())
+    (browse_dir / "old.txt").write_bytes(b"\xc9\xcd\xbb DOS box \xb0")  # code page 437
+    QImage(320, 200, QImage.Format.Format_RGB32).save(str(browse_dir / "shot.png"))
+    (browse_dir / "broken.jpg").write_bytes(b"not a picture")
+    fb = FileBrowser()
+    fb.set_directory(browse_dir)
+    wait_for_scan(fb)
+
+    def select(name):
+        fb.table.clearSelection()
+        fb.table.selectRow(fb._rows[str(browse_dir / name)].row())
+
+    select("readme.txt")
+    assert fb.tabs.isTabVisible(CONTENTS_TAB) and fb.tabs.currentIndex() == CONTENTS_TAB
+    assert fb.contents_stack.currentWidget() is fb.text_view
+    assert fb.text_view.toPlainText() == "Title: Test\nAuthor: \u00c5sa\n"
+    assert not fb.wrap_check.isHidden()
+    details = [fb.detail_tree.topLevelItem(i).text(0).strip() for i in range(fb.detail_tree.topLevelItemCount())]
+    assert "Text" in details and "Lines" in details
+
+    select("old.txt")
+    assert fb.text_view.toPlainText() == "╔═╗ DOS box ░"
+
+    select("shot.png")
+    assert fb.contents_stack.currentWidget() is fb.image_view and not fb.image_view.pixmap.isNull()
+    assert fb.contents_info.text() == "320 × 200 pixels" and fb.wrap_check.isHidden()
+    rows = {fb.detail_tree.topLevelItem(i).text(0).strip(): fb.detail_tree.topLevelItem(i).text(1)
+            for i in range(fb.detail_tree.topLevelItemCount())}
+    assert rows["Dimensions"] == "320 × 200 pixels" and rows["Format"] == "PNG"
+
+    select("broken.jpg")
+    assert fb.tabs.isTabVisible(CONTENTS_TAB) and "Can't show this image" in fb.contents_info.text()
+
+    # DeHackEd patches show their text too, but stay on the current tab.
+    fb.tabs.setCurrentIndex(DETAILS_TAB)
+    select("fix.deh")
+    assert fb.tabs.isTabVisible(CONTENTS_TAB) and fb.tabs.currentIndex() == DETAILS_TAB
+    assert fb.text_view.toPlainText() == "Doom version = 21\n"
+
+    # WADs have no Contents tab.
+    select("MULTI.WAD")
+    assert not fb.tabs.isTabVisible(CONTENTS_TAB) and fb.tabs.isTabVisible(MAPS_TAB)
+    fb.stop()
+
+
+def test_reveal_switches_filter(qapp, browse_dir):
+    from dww_launcher.ui.file_browser import FileBrowser
+
+    fb = FileBrowser()
+    fb.set_file_filter("demos")
+    assert fb.reveal(browse_dir / "readme.txt")
+    assert fb.file_filter() == "doom_text_images"
+    assert fb.reveal(browse_dir / "song.mp3")
+    assert fb.file_filter() == "all"
+    assert fb.selected_paths() == [str(browse_dir / "song.mp3")]
     fb.stop()
 
 
@@ -1132,7 +1240,7 @@ def test_browser_size_layout_and_layers_persist(qapp, browse_dir, tmp_path, monk
     assert s.map_layers == {"secrets": True, "exits": False, "keydoors": True,
                             "hidden_categories": ["Decoration", "Key", "Obstacle", "Other", "Teleport"],
                             "hidden_types": [2, 3, 4, 11]}
-    assert set(s.file_browser_state) == {"main_split", "maps_split", "right_split", "columns"}
+    assert set(s.file_browser_state) == {"main_split", "maps_split", "right_split", "columns", "filter", "wrap"}
     # The width the user leaves the panel at is remembered; a width squeezed below the
     # minimum (e.g. by a small screen) is not.
     monkeypatch.setattr(w.browser_dock, "width", lambda: 450)
@@ -1359,7 +1467,7 @@ def test_app_name_and_details_tab(qapp, tmp_path):
     w = MainWindow(Settings(demo_dir=str(tmp_path), auto_download=False))
     assert w.windowTitle() == "DOOM WAD World Launcher"
     fb = FileBrowser()
-    assert [fb.tabs.tabText(i) for i in range(fb.tabs.count())] == ["Details", "Maps"]
+    assert [fb.tabs.tabText(i) for i in range(fb.tabs.count())] == ["Details", "Maps", "Contents"]
 
 
 def test_mod_maps_only(qapp, tmp_path, wad_factory, monkeypatch):

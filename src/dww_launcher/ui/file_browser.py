@@ -7,10 +7,12 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QMimeData, QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDrag
+from PySide6.QtGui import QAction, QColor, QDrag, QFontDatabase, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -19,7 +21,9 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -33,16 +37,22 @@ from PySide6.QtWidgets import (
 )
 
 from dww_launcher.fileinfo import (
+    DEFAULT_FILTER,
     DEMO_EXTENSIONS,
+    FILE_FILTERS,
+    IMAGE_EXTENSIONS,
+    TEXT_EXTENSIONS,
+    VIEWABLE_TEXT_EXTENSIONS,
     FileSummary,
     details,
     ext,
     human_size,
-    is_doom_file,
     is_mod_file,
     level_names,
     list_maps,
+    matches_filter,
     quick_summary,
+    read_text_preview,
     read_map,
     summarize,
 )
@@ -51,6 +61,8 @@ from dww_launcher.sprites import SpriteSource
 from dww_launcher.submission import submission_kind
 from dww_launcher.ui.map_view import MapViewer, MapWindow
 from dww_launcher.wad import WadError, WadFile
+
+DETAILS_TAB, MAPS_TAB, CONTENTS_TAB = range(3)
 
 COLUMNS = ["Name", "Type", "Levels / Map", "Game / IWAD", "Length", "Size", "Modified"]
 NAME, TYPE, LEVELS, GAME, LENGTH, SIZE, MODIFIED = range(len(COLUMNS))
@@ -79,6 +91,44 @@ class _FileTable(QTableWidget):
         drag = QDrag(self)
         drag.setMimeData(self.mimeData(items))
         drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
+
+
+class _ImageView(QWidget):
+    """Shows a picture scaled down to fit (never up beyond 4x), centred, on a checkerboard."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pixmap = QPixmap()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.setMinimumSize(80, 60)
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self.pixmap = pixmap
+        self.update()
+
+    def scaled_size(self):
+        if self.pixmap.isNull():
+            return None
+        size = self.pixmap.size()
+        factor = min(self.width() / size.width(), self.height() / size.height(), 4.0)
+        if factor >= 1:  # small pictures (e.g. Doom graphics) are enlarged in whole steps
+            factor = max(1, int(factor))
+        return size * factor
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        size = self.scaled_size()
+        if size is None:
+            return
+        x, y = (self.width() - size.width()) // 2, (self.height() - size.height()) // 2
+        tile = 8
+        light, dark = QColor("#bbbbbb"), QColor("#888888")
+        for ty in range(y, y + size.height(), tile):
+            for tx in range(x, x + size.width(), tile):
+                w, h = min(tile, x + size.width() - tx), min(tile, y + size.height() - ty)
+                painter.fillRect(tx, ty, w, h, light if ((tx - x) // tile + (ty - y) // tile) % 2 else dark)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, size.width() < self.pixmap.width())
+        painter.drawPixmap(x, y, size.width(), size.height(), self.pixmap)
 
 
 class _Item(QTableWidgetItem):
@@ -214,12 +264,24 @@ class FileBrowser(QWidget):
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.status = QLabel()
         self.status.setStyleSheet("color: gray;")
+        self.filter_combo = QComboBox()
+        for key, label, extensions in FILE_FILTERS:
+            self.filter_combo.addItem(label, key)
+            if extensions:
+                self.filter_combo.setItemData(self.filter_combo.count() - 1,
+                                              " ".join(sorted(extensions)), Qt.ItemDataRole.ToolTipRole)
+        self.filter_combo.setToolTip("Which files to list (folders are always shown)")
+        self.filter_combo.currentIndexChanged.connect(lambda _i: self.refresh() if self.directory else None)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status, 1)
+        status_row.addWidget(QLabel("Show:"))
+        status_row.addWidget(self.filter_combo)
 
         top = QWidget()
         top_layout = QVBoxLayout(top)
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.addWidget(self.table, 1)
-        top_layout.addWidget(self.status)
+        top_layout.addLayout(status_row)
 
         # Detail / Maps tabs
         self.tabs = QTabWidget()
@@ -262,7 +324,31 @@ class FileBrowser(QWidget):
         self.maps_split.setSizes([550, 450])
         self.maps_split.setChildrenCollapsible(False)
         self.tabs.addTab(self.maps_split, "Maps")
-        self.tabs.setTabVisible(1, False)
+        self.tabs.setTabVisible(MAPS_TAB, False)
+
+        contents = QWidget()
+        contents_layout = QVBoxLayout(contents)
+        contents_layout.setContentsMargins(0, 4, 0, 0)
+        self.contents_stack = QStackedWidget()
+        self.text_view = QPlainTextEdit()
+        self.text_view.setReadOnly(True)
+        self.text_view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.text_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.image_view = _ImageView()
+        self.contents_stack.addWidget(self.text_view)
+        self.contents_stack.addWidget(self.image_view)
+        contents_layout.addWidget(self.contents_stack, 1)
+        info_row = QHBoxLayout()
+        self.contents_info = QLabel()
+        self.contents_info.setStyleSheet("color: gray;")
+        info_row.addWidget(self.contents_info, 1)
+        self.wrap_check = QCheckBox("Wrap lines")
+        self.wrap_check.toggled.connect(lambda on: self.text_view.setLineWrapMode(
+            QPlainTextEdit.LineWrapMode.WidgetWidth if on else QPlainTextEdit.LineWrapMode.NoWrap))
+        info_row.addWidget(self.wrap_check)
+        contents_layout.addLayout(info_row)
+        self.tabs.addTab(contents, "Contents")
+        self.tabs.setTabVisible(CONTENTS_TAB, False)
 
         self.main_split = split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(top)
@@ -298,6 +384,12 @@ class FileBrowser(QWidget):
         """Show a file's folder with the file selected."""
         path = Path(path)
         folder = str(path.parent.resolve())
+        if not path.is_dir() and not matches_filter(path, self.file_filter()):
+            self.filter_combo.blockSignals(True)
+            self.set_file_filter(DEFAULT_FILTER if matches_filter(path, DEFAULT_FILTER) else "all")
+            self.filter_combo.blockSignals(False)
+            if self.directory == folder:
+                self.refresh()
         if self.directory != folder and not self.set_directory(folder):
             return False
         item = self._rows.get(str(path)) or self._rows.get(str(path.resolve()))
@@ -324,6 +416,13 @@ class FileBrowser(QWidget):
                 self.places_menu.addAction(f"{label}  ({path})", lambda p=path: self.set_directory(p))
         self.places_menu.addAction("Home", lambda: self.set_directory(Path.home()))
 
+    def file_filter(self) -> str:
+        return self.filter_combo.currentData() or DEFAULT_FILTER
+
+    def set_file_filter(self, key: str) -> None:
+        index = self.filter_combo.findData(key)
+        self.filter_combo.setCurrentIndex(index if index >= 0 else 0)
+
     def refresh(self) -> None:
         self._generation += 1
         self._rows.clear()
@@ -331,13 +430,14 @@ class FileBrowser(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         entries: list[Path] = []
+        key = self.file_filter()
         try:
             with os.scandir(self.directory) as it:
                 for e in it:
                     if e.name.startswith("."):
                         continue
                     try:
-                        if e.is_dir() or (e.is_file() and is_doom_file(e.name)):
+                        if e.is_dir() or (e.is_file() and matches_filter(e.name, key)):
                             entries.append(Path(e.path))
                     except OSError:
                         continue
@@ -481,7 +581,8 @@ class FileBrowser(QWidget):
         self._detail_path = path
         self.detail_tree.clear()
         if not path or Path(path).is_dir():
-            self.tabs.setTabVisible(1, False)
+            self.tabs.setTabVisible(MAPS_TAB, False)
+            self._update_contents_tab(None)
             return
         bold = self.detail_tree.font()
         bold.setBold(True)
@@ -495,13 +596,14 @@ class FileBrowser(QWidget):
                 item.setToolTip(1, value)
                 self.detail_tree.addTopLevelItem(item)
         self._update_maps_tab(path)
+        self._update_contents_tab(path)
 
     def _update_maps_tab(self, path: str) -> None:
         try:
             maps = list_maps(path)
         except Exception:  # noqa: BLE001 - an unreadable or damaged file simply has no maps tab
             maps = []
-        self.tabs.setTabVisible(1, bool(maps))
+        self.tabs.setTabVisible(MAPS_TAB, bool(maps))
         self.map_list.blockSignals(True)
         self.map_list.clear()
         titles = level_names(path) if maps else {}
@@ -519,6 +621,53 @@ class FileBrowser(QWidget):
         else:
             self._show_map(None, "", "No levels")
             self.map_stats.clear()
+
+    def _update_contents_tab(self, path: str | None) -> None:
+        """Show a text or image file's contents on the Contents tab (hidden for other files)."""
+        shown = None
+        if path:
+            e = ext(path)
+            try:
+                if e in IMAGE_EXTENSIONS:
+                    shown = self._show_image(path)
+                elif e in VIEWABLE_TEXT_EXTENSIONS or self.file_filter() == "all" and not is_mod_file(path) \
+                        and e not in DEMO_EXTENSIONS:
+                    shown = self._show_text(path)
+            except OSError as exc:
+                self.text_view.setPlainText("")
+                self.contents_stack.setCurrentWidget(self.text_view)
+                self.contents_info.setText(f"Can't read the file: {exc}")
+                shown = "text"
+        if shown is None:
+            self.text_view.clear()
+            self.image_view.set_pixmap(QPixmap())
+        self.tabs.setTabVisible(CONTENTS_TAB, shown is not None)
+        self.wrap_check.setVisible(shown == "text")
+        if shown and (ext(path) in TEXT_EXTENSIONS or shown == "image"):
+            self.tabs.setCurrentIndex(CONTENTS_TAB)  # the main thing to see for these files
+
+    def _show_text(self, path: str) -> str | None:
+        preview = read_text_preview(path)
+        if preview is None:
+            return None  # binary: nothing to show
+        text, truncated = preview
+        self.text_view.setPlainText(text)
+        self.contents_stack.setCurrentWidget(self.text_view)
+        self.contents_info.setText("Showing the first 1 MB" if truncated else "")
+        return "text"
+
+    def _show_image(self, path: str) -> str:
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        image = reader.read()
+        self.contents_stack.setCurrentWidget(self.image_view)
+        if image.isNull():
+            self.image_view.set_pixmap(QPixmap())
+            self.contents_info.setText(f"Can't show this image: {reader.errorString()}")
+        else:
+            self.image_view.set_pixmap(QPixmap.fromImage(image))
+            self.contents_info.setText(f"{image.width()} × {image.height()} pixels")
+        return "image"
 
     def _on_map_selected(self, item, _previous) -> None:
         self.map_stats.clear()
@@ -635,9 +784,16 @@ class FileBrowser(QWidget):
             "maps_split": self.maps_split.saveState().toHex().data().decode(),
             "right_split": self.right_split.saveState().toHex().data().decode(),
             "columns": self.table.horizontalHeader().saveState().toHex().data().decode(),
+            "filter": self.file_filter(),
+            "wrap": "1" if self.wrap_check.isChecked() else "",
         }
 
     def restore_state(self, state: dict[str, str]) -> None:
+        if isinstance(state, dict):
+            self.filter_combo.blockSignals(True)
+            self.set_file_filter(state.get("filter") or DEFAULT_FILTER)
+            self.filter_combo.blockSignals(False)
+            self.wrap_check.setChecked(bool(state.get("wrap")))
         targets = {"main_split": self.main_split.restoreState, "maps_split": self.maps_split.restoreState,
                    "right_split": self.right_split.restoreState,
                    "columns": self.table.horizontalHeader().restoreState}
