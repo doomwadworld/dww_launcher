@@ -1647,3 +1647,43 @@ def test_default_complevel_and_labels(qapp, tmp_path):
     assert w.complevel_combo.currentText() == "3 - Ultimate Doom"
     assert "-complevel 3" in w.command_preview.toPlainText()
     assert w.complevel_combo.itemText(0) == w.skill_combo.itemText(0) == w.map_combo.itemText(0) == "None"
+
+
+def _drop(widget, mime):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QDropEvent
+
+    event = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier)
+    widget.dropEvent(event)
+    return event
+
+
+def test_drag_from_browser_to_lists(qapp, sheet_window, tmp_path):
+    w = sheet_window
+    for name in ("mod.wad", "patch.deh", "run.lmp", "thumb.png", "notes.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    (tmp_path / "sub").mkdir()
+    fb = w.file_browser
+    assert fb.set_directory(tmp_path)
+    wait_for_scan(fb)
+    assert fb.table.dragEnabled()
+
+    def mime_for(names):
+        fb.table.clearSelection()
+        rows = [r for r in range(fb.table.rowCount()) if fb.table.item(r, 0).text().replace("📁 ", "") in names]
+        items = [fb.table.item(r, 0) for r in rows]
+        return fb.table.mimeData(items)
+
+    mime = mime_for({"mod.wad", "patch.deh", "run.lmp", "sub"})
+    assert sorted(Path(u.toLocalFile()).name for u in mime.urls()) == ["mod.wad", "patch.deh", "run.lmp", "sub"]
+
+    # Mods list: only mod files are taken (not demos or folders).
+    _drop(w.pwad_list, mime)
+    assert sorted(Path(p).name for p in w.pwad_list.paths()) == ["mod.wad", "patch.deh"]
+
+    # Zip list: the submission rules apply, with refusals explained.
+    _drop(w.zip_list, mime)
+    assert sorted(Path(p).name for p in w.submission_files()) == ["mod.wad", "run.lmp"]
+    assert "patch.deh" in w.zip_status.text()
+    assert w.create_zip_button.isEnabled()

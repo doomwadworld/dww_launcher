@@ -6,8 +6,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QObject, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtCore import QByteArray, QMimeData, QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDrag
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -56,6 +56,29 @@ COLUMNS = ["Name", "Type", "Levels / Map", "Game / IWAD", "Length", "Size", "Mod
 NAME, TYPE, LEVELS, GAME, LENGTH, SIZE, MODIFIED = range(len(COLUMNS))
 PATH_ROLE = Qt.ItemDataRole.UserRole
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class _FileTable(QTableWidget):
+    """The file table. Selected files can be dragged out (to the mods or zip lists, or other programs)."""
+
+    def mimeData(self, items):
+        rows = sorted({i.row() for i in items})
+        paths = [self.item(r, NAME).data(PATH_ROLE) for r in rows if self.item(r, NAME)]
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(p) for p in paths if p])
+        return data
+
+    def mimeTypes(self):
+        return ["text/uri-list"]
+
+    def startDrag(self, supported_actions):
+        # Copy only: dropping on a file manager must never move the files, and rows stay put.
+        items = [self.item(r, NAME) for r in sorted({i.row() for i in self.selectedItems()})]
+        if not items:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData(items))
+        drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
 
 
 class _Item(QTableWidgetItem):
@@ -165,7 +188,10 @@ class FileBrowser(QWidget):
         layout.addLayout(bar)
 
         # Table
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = _FileTable(0, len(COLUMNS))
+        self.table.setDragEnabled(True)
+        self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.table.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

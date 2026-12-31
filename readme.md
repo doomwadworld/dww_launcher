@@ -59,6 +59,8 @@ you left it.
 - **Double-click:** a PWAD/PK3/DEH is added to the mods list, an IWAD becomes the IWAD, a demo is
   played with the current settings, and a folder is opened. Right-click for the same actions on
   several files at once, plus Copy Path and **Add to Submission Zip** (demos and WADs).
+- **Drag** files from the table onto the mods list (WADs, PK3s and DeHackEd files are taken) or the
+  files to zip on the Demo Submission tab (the zip rules apply), or out to other programs.
 - **Details tab:** file properties (size, dates, permissions) plus Doom details:
   - WADs: type, game, lumps, levels, map formats, sprite/flat/patch/music/sound counts, and
     notable lumps such as DEHACKED, UMAPINFO, MAPINFO, DECORATE and ZSCRIPT.

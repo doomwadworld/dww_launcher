@@ -84,6 +84,7 @@ from dww_launcher.submission import (
     submission_text,
     text_warnings,
 )
+from dww_launcher.fileinfo import is_mod_file
 from dww_launcher.ui.file_browser import FileBrowser
 from dww_launcher.wad import WadError, WadInfo, file_date, is_v12_era, map_sort_key, read_wad
 
@@ -187,20 +188,28 @@ class PwadList(QListWidget):
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
         else:
             super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
         if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
         else:
             super().dragMoveEvent(event)
 
+    def accepts(self, path: str) -> bool:
+        """Whether a dropped file belongs in this list."""
+        return is_mod_file(path) and not Path(path).is_dir()
+
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
-            self.add_paths(u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile())
-            event.acceptProposedAction()
+            self.add_paths([p for p in (u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile())
+                            if self.accepts(p)])
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
         else:
             super().dropEvent(event)
 
@@ -213,6 +222,9 @@ class SubmissionFileList(PwadList):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+
+    def accepts(self, path: str) -> bool:
+        return True  # checked (and refusals explained) by the main window
 
     def add_paths(self, paths) -> None:
         self.requested.emit([p for p in paths if p])
