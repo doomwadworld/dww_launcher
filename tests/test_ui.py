@@ -2078,21 +2078,22 @@ def test_reset_window_geometry_centres_when_minimum_is_larger(qapp, tmp_path):
 
 
 def test_docked_browser_width_and_window_round_trip(qapp, tmp_path):
-    s = Settings(demo_dir=str(tmp_path), auto_download=False, file_browser_visible=True, file_browser_width=700)
+    s = Settings(demo_dir=str(tmp_path), auto_download=False, file_browser_visible=True, file_browser_width=500)
     w = MainWindow(s)
     w.show()
+    # Sizes fit the 1920-pixel test screen even with Windows' wider minimum (about 1074).
     hint = w.centralWidget().minimumSizeHint().width()
-    w.resize(hint + 700 + 300, max(1000, w.minimumSizeHint().height()))
+    w.resize(hint + 500 + 200, max(1000, w.minimumSizeHint().height()))
     QApplication.processEvents()
     w._refit_docked_browser()
     QApplication.processEvents()
-    assert abs(w.browser_dock.width() - 700) <= 2
+    assert abs(w.browser_dock.width() - 500) <= 2
     # Drag the divider between the main area and the panel: the panel gets narrower.
-    w.resizeDocks([w.browser_dock], [500], Qt.Orientation.Horizontal)
+    w.resizeDocks([w.browser_dock], [400], Qt.Orientation.Horizontal)
     QApplication.processEvents()
     window_width, panel = w.width(), w.browser_dock.width()
     w.close()
-    assert s.file_browser_width == panel and abs(panel - 500) <= 2
+    assert s.file_browser_width == panel and abs(panel - 400) <= 2
 
     w2 = MainWindow(s)
     w2.show()
