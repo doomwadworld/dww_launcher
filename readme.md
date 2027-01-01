@@ -47,7 +47,9 @@ playing back and packaging demos.
     Both are remembered.
   - **Remember Window Size & Position** (on by default): the window reopens where and how big it
     was when you closed it (maximized too), as does the detached file browser. If that spot is no
-    longer on a screen, it opens on the current one.
+    longer on a screen, it opens on the current one. On Wayland only the size is restored:
+    Wayland doesn't let programs know or choose where their windows go, so the desktop places it
+    (on KDE Plasma, a Window Rule can remember the position).
   - **Remember Layout** (on by default): keeps the positions of every movable divider (console
     log, Demo Submission columns and boxes, the file browser's width, its table/tabs and map
     panes, the pop-out map window's list) and the file table's column widths.
