@@ -205,7 +205,7 @@ Standalone builds (no Python needed) are produced by GitHub Actions for:
 ### Making a release
 
 1. Bump `__version__` in `src/dww_launcher/__init__.py` and commit.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+2. Tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
    The tag must match `__version__`, or the build fails.
 
 ### Building locally
