@@ -87,3 +87,13 @@ def mapwad(tmp_path):
         return path
 
     return factory
+
+
+@pytest.fixture(autouse=True)
+def no_update_requests(monkeypatch):
+    """Tests never contact GitHub; ``started`` counts the update checks that would have run."""
+    from dww_launcher.updates import UpdateChecker
+
+    started = []
+    monkeypatch.setattr(UpdateChecker, "start", lambda self: started.append(self))
+    return started

@@ -60,6 +60,10 @@ Youtube: https://www.youtube.com/@DOOMWADWorld/
     log, Demo Submission columns and boxes, the file browser's width, its table/tabs and map
     panes, the pop-out map window's list) and the file table's column widths.
   - **Reset Window Size & Position** and **Reset Layout** put these back to their defaults.
+- **Options → Check for Updates Automatically** (on by default) looks for a new release on GitHub
+  on startup, at most every 12 hours (the same schedule as the spreadsheet data), and shows a
+  popup when one is available: **Download** opens the release page, **Skip This Version** stops
+  reminders for that release. **Check for Updates Now** checks straight away.
 - **Options → Open Config Folder** opens the folder with the settings file, profiles and
   spreadsheet data in your file manager.
 - **About** (toolbar): version and links to the YouTube channel, Discord and GitHub.

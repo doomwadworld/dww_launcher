@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QLabel, QMessageBox, QToolButton  # noqa: E402
 
 from dww_launcher.config import Settings  # noqa: E402
@@ -426,7 +426,7 @@ def test_browser_adds_to_submission(qapp, sheet_window, tmp_path):
 def test_view_menu(qapp, sheet_window):
     w = sheet_window
     w.show()
-    assert [a.text() for a in w.view_button.menu().actions() if not a.isSeparator()] == [
+    assert [a.text() for a in w.view_button.menu().actions() if a.isVisible() and not a.isSeparator()] == [
         "Console Log", "File Browser", "Remember Window Size && Position", "Remember Layout",
         "Reset Window Size && Position", "Reset Layout"]
     toolbar_texts = [b.text() for b in w.findChildren(QToolButton) if b.text() in ("Options", "View", "Profiles")]
@@ -2144,3 +2144,91 @@ def test_wayland_keeps_saved_position(qapp, tmp_path, monkeypatch):
     w3 = MainWindow(fresh)  # a saved size without a position still restores
     assert (w3.width(), w3.height()) == tuple(fresh.window_geometry[2:4])
     w2.close()
+
+
+def _update_window(tmp_path, **kw):
+    return MainWindow(Settings(demo_dir=str(tmp_path), auto_download=False, **kw), sheet_dir=tmp_path / "sheets",
+                      profile_dir=tmp_path / "profiles")
+
+
+def test_update_check_runs_when_due(qapp, tmp_path, no_update_requests):
+    from datetime import datetime, timedelta, timezone
+
+    w = _update_window(tmp_path)
+    assert w.check_updates_action.isChecked()
+    w.startup()
+    assert len(no_update_requests) == 1
+    w._update_checker._reply = None
+    recent = datetime.now(timezone.utc) - timedelta(hours=1)
+    w2 = _update_window(tmp_path, updates_checked_at=recent.isoformat())
+    w2.startup()
+    w2._run_periodic_checks()
+    assert len(no_update_requests) == 1  # checked an hour ago: not due
+    w3 = _update_window(tmp_path, check_updates=False)
+    w3.startup()
+    assert len(no_update_requests) == 1 and not w3.check_updates_action.isChecked()
+    w3.check_updates_action.setChecked(True)  # turning it on checks straight away
+    assert len(no_update_requests) == 2 and w3.settings.check_updates
+    w3._periodic_timer.stop()
+    w._periodic_timer.stop()
+    w2._periodic_timer.stop()
+
+
+def test_update_prompt(qapp, tmp_path, monkeypatch):
+    import dww_launcher.ui.main_window as mw
+
+    prompts, infos = [], []
+    monkeypatch.setattr(MainWindow, "_prompt_update", lambda self, v, url: prompts.append((v, url)))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: infos.append(a))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: infos.append(a))
+    w = _update_window(tmp_path)
+    w._on_update_checked({"version": "v99.0.0", "url": "https://example/r", "error": ""})
+    assert prompts == [("v99.0.0", "https://example/r")] and w.settings.updates_checked_at
+    w._on_update_checked({"version": f"v{mw.__version__}", "url": "", "error": ""})
+    assert len(prompts) == 1 and not infos  # up to date: quiet unless checked by hand
+    w._manual_update_check = True
+    w._on_update_checked({"version": f"v{mw.__version__}", "url": "", "error": ""})
+    assert len(infos) == 1
+    w.settings.skipped_version = "v99.0.0"
+    w._on_update_checked({"version": "v99.0.0", "url": "u", "error": ""})
+    assert len(prompts) == 1  # skipped...
+    w._manual_update_check = True
+    w._on_update_checked({"version": "v99.0.0", "url": "u", "error": ""})
+    assert len(prompts) == 2  # ...except when checking by hand
+    w._on_update_checked({"version": "", "url": "", "error": "offline"})
+    assert len(infos) == 1  # automatic failures only go to the log
+    assert "offline" in w.log.toPlainText()
+
+
+def test_hidden_mode(qapp, tmp_path, monkeypatch):
+    from PySide6.QtGui import QKeyEvent
+
+    import dww_launcher.ui.main_window as mw
+
+    opened = []
+    monkeypatch.setattr(mw, "open_url", opened.append)
+    w = _update_window(tmp_path)
+    w.show()
+    QApplication.processEvents()
+    assert not w.gangsta_action.isVisible() and w.windowTitle() == mw.APP_TITLE
+    normal_font = QApplication.font().family()
+    for ch in "xchad warden":
+        QApplication.sendEvent(w.windowHandle(), QKeyEvent(QEvent.Type.KeyPress, 0, Qt.KeyboardModifier.NoModifier, ch))
+    assert opened == [mw.GANGSTA_URL]
+    assert w.gangsta_action.isVisible() and w.gangsta_action.isChecked()
+    assert w.windowTitle() == mw.GANGSTA_TITLE and QApplication.font().family() == "Pirata One"
+    assert w.settings.gangsta_unlocked and w.settings.gangsta_mode
+    w._note_typed("chadwarden")
+    assert len(opened) == 2
+    w.gangsta_action.setChecked(False)
+    assert w.windowTitle() == mw.APP_TITLE and QApplication.font().family() == normal_font
+    w.close()
+    w2 = MainWindow(w.settings, sheet_dir=tmp_path / "sheets", profile_dir=tmp_path / "profiles")
+    assert [a.text() for a in w2.view_button.menu().actions() if a.isVisible() and not a.isSeparator()][-1] == "Gangsta Edition"
+    assert not w2.gangsta_action.isChecked() and w2.windowTitle() == mw.APP_TITLE
+    w2.gangsta_action.setChecked(True)
+    w2.close()
+    w3 = MainWindow(w.settings, sheet_dir=tmp_path / "sheets", profile_dir=tmp_path / "profiles")
+    assert w3.windowTitle() == mw.GANGSTA_TITLE  # remembered
+    w3.gangsta_action.setChecked(False)
+    w3.close()

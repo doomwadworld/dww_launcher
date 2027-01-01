@@ -48,6 +48,11 @@ class Settings:
     map_layers: dict = field(default_factory=dict)  # map preview toggles: things/keys/weapons/secrets
     auto_download: bool | None = None  # None = never asked
     sheets_downloaded_at: str = ""  # ISO timestamp (UTC) of the last successful download
+    check_updates: bool = True  # Options → Check for Updates Automatically
+    updates_checked_at: str = ""  # ISO timestamp (UTC) of the last successful update check
+    skipped_version: str = ""  # a release the user chose to skip
+    gangsta_unlocked: bool = False
+    gangsta_mode: bool = False
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":

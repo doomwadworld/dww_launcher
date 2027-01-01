@@ -20,7 +20,8 @@ EXCLUDES = [
 a = Analysis(
     [str(ROOT / "packaging" / "launch.py")],
     pathex=[str(SRC)],
-    datas=[(str(p), "dww_launcher/resources") for p in RES.glob("icon_[0-9]*.png")],
+    datas=[(str(p), "dww_launcher/resources") for p in [*RES.glob("icon_[0-9]*.png"), RES / "gangsta.png"]]
+    + [(str(p), "dww_launcher/resources/fonts") for p in (RES / "fonts").glob("*")],
     excludes=EXCLUDES,
     noarchive=False,
 )

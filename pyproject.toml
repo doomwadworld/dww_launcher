@@ -23,7 +23,7 @@ dww-launcher = "dww_launcher.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-dww_launcher = ["resources/*"]
+dww_launcher = ["resources/*", "resources/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

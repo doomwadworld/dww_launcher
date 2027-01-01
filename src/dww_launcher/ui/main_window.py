@@ -6,8 +6,17 @@ import html
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QProcess, QRect, QRegularExpression, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFontDatabase, QGuiApplication, QPalette, QRegularExpressionValidator
+from PySide6.QtCore import QByteArray, QEvent, QProcess, QRect, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+    QIcon,
+    QPalette,
+    QRegularExpressionValidator,
+    QWindow,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -51,6 +60,8 @@ from dww_launcher.command import (
 )
 from dww_launcher import __version__
 from dww_launcher.config import Settings, config_path
+from dww_launcher.icons import RESOURCES, app_icon
+from dww_launcher.updates import RELEASES_URL, UpdateChecker, is_newer
 from dww_launcher.desktop import open_folder, open_url, process_environment
 from dww_launcher.lmp import DemoError, read_demo
 from dww_launcher.demo import (
@@ -70,7 +81,14 @@ from dww_launcher.profiles import (
     save_profile,
 )
 from dww_launcher.sheet_download import SheetDownloader
-from dww_launcher.sheets import download_due, load_sheets, parse_timestamp, save_sheets, sheets_dir
+from dww_launcher.sheets import (
+    REFRESH_INTERVAL,
+    download_due,
+    load_sheets,
+    parse_timestamp,
+    save_sheets,
+    sheets_dir,
+)
 from dww_launcher.submission import (
     COMMENT_LIMIT,
     KIND_LABELS,
@@ -229,6 +247,23 @@ def is_wayland() -> bool:
     return bool(app) and app.platformName().startswith("wayland")
 
 
+APP_TITLE = "DOOM WAD World Launcher"
+GANGSTA_TITLE = "DOOM WAD World Launcher Gangsta Edition"
+GANGSTA_WORDS = ("chadwarden", "chad warden")
+GANGSTA_URL = "https://www.youtube.com/watch?v=6NH1iIL4Q3o"
+GANGSTA_ICON = RESOURCES / "gangsta.png"
+GANGSTA_FONT_FILE = RESOURCES / "fonts" / "PirataOne-Regular.ttf"
+PERIODIC_CHECK_MS = 60 * 60 * 1000  # how often to see whether a download or update check is due
+
+
+def gangsta_font_family() -> str | None:
+    if not hasattr(gangsta_font_family, "family"):
+        font_id = QFontDatabase.addApplicationFont(str(GANGSTA_FONT_FILE))
+        families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+        gangsta_font_family.family = families[0] if families else None
+    return gangsta_font_family.family
+
+
 class SubmissionFileList(PwadList):
     """The files to zip for a submission. Additions are checked by the main window."""
 
@@ -267,6 +302,14 @@ class MainWindow(QMainWindow):
         self._manual_download = False
         self._downloader = SheetDownloader(urls=sheet_urls, parent=self)
         self._downloader.finished.connect(self._on_sheets_downloaded)
+        self._manual_update_check = False
+        self._update_checker = UpdateChecker(parent=self)
+        self._update_checker.finished.connect(self._on_update_checked)
+        self._periodic_timer = QTimer(self)
+        self._periodic_timer.setInterval(PERIODIC_CHECK_MS)
+        self._periodic_timer.timeout.connect(self._run_periodic_checks)
+        self._typed = ""
+        self._normal_font: QFont | None = None
         self.process: QProcess | None = None
         self._running_opts: LaunchOptions | None = None
         self._running_keep_latest = False
@@ -275,7 +318,7 @@ class MainWindow(QMainWindow):
         self._name_manual = False  # user typed their own demo name
         self._setting_complevel = False
 
-        self.setWindowTitle("DOOM WAD World Launcher")
+        self.setWindowTitle(APP_TITLE)
         self.resize(*DEFAULT_WINDOW_SIZE)
         self._build_ui()
         self._restore_window_geometry()
@@ -498,6 +541,15 @@ class MainWindow(QMainWindow):
         menu.addAction(self.redownload_action)
         menu.addAction(self.last_download_action)
         menu.addSeparator()
+        self.check_updates_action = QAction("Check for Updates Automatically", self, checkable=True)
+        self.check_updates_action.setToolTip(
+            "Look for a new version on GitHub on startup, at most every 12 hours")
+        self.check_updates_action.toggled.connect(self._set_check_updates)
+        menu.addAction(self.check_updates_action)
+        self.check_updates_now_action = QAction("Check for Updates Now", self)
+        self.check_updates_now_action.triggered.connect(lambda: self.check_for_updates(manual=True))
+        menu.addAction(self.check_updates_now_action)
+        menu.addSeparator()
         self.ignore_demo_warning_action = QAction("Ignore Missing Demo Files Warning", self, checkable=True)
         self.ignore_demo_warning_action.setToolTip(
             "Don't warn before playing a demo that was recorded with files you haven't loaded")
@@ -548,6 +600,10 @@ class MainWindow(QMainWindow):
         self.reset_layout_action.setToolTip("Put the movable dividers back where they start out")
         self.reset_layout_action.triggered.connect(self.reset_layout)
         view_menu.addAction(self.reset_layout_action)
+        self.gangsta_separator = view_menu.addSeparator()
+        self.gangsta_action = QAction("Gangsta Edition", self, checkable=True)
+        self.gangsta_action.toggled.connect(self.set_gangsta_mode)
+        view_menu.addAction(self.gangsta_action)
         view_menu.setToolTipsVisible(True)
         self.addAction(self.view_log_action)  # the shortcut works while the menu is closed
         self.view_button = QToolButton()
@@ -798,6 +854,15 @@ class MainWindow(QMainWindow):
         self.pwad_list.add_paths(s.last_pwads)
         self.remember_window_action.setChecked(s.remember_window)
         self.remember_layout_action.setChecked(s.remember_layout)
+        self.check_updates_action.blockSignals(True)
+        self.check_updates_action.setChecked(bool(s.check_updates))
+        self.check_updates_action.blockSignals(False)
+        self.gangsta_action.blockSignals(True)
+        self.gangsta_action.setChecked(bool(s.gangsta_unlocked and s.gangsta_mode))
+        self.gangsta_action.blockSignals(False)
+        self._update_gangsta_unlocked()
+        if s.gangsta_unlocked and s.gangsta_mode:
+            self._apply_gangsta(True)
         self._restore_layout(s.layout_state)
         self.file_browser.restore_state(s.file_browser_state)
         self.file_browser.set_layers(s.map_layers)
@@ -849,6 +914,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        QApplication.instance().installEventFilter(self)  # (installing twice has no effect)
         if not getattr(self, "_shown_once", False):
             self._shown_once = True
             # The docked browser's width was set before the window existed on screen; the window
@@ -861,6 +927,7 @@ class MainWindow(QMainWindow):
             self._fit_docked_browser()
 
     def closeEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
         self._save_state()
         self.file_browser.stop()
         self.file_browser.close_map_window()
@@ -1347,6 +1414,14 @@ class MainWindow(QMainWindow):
             self._set_auto_download(enabled)
         elif self.settings.auto_download:
             self._download_if_due()
+        self._check_updates_if_due()
+        self._periodic_timer.start()
+
+    def _run_periodic_checks(self) -> None:
+        """While the launcher stays open, download and check again when they fall due."""
+        if self.settings.auto_download:
+            self._download_if_due()
+        self._check_updates_if_due()
 
     def _set_auto_download(self, enabled: bool) -> None:
         self.settings.auto_download = enabled
@@ -1387,6 +1462,120 @@ class MainWindow(QMainWindow):
         self._sheet_data = load_sheets(self._sheet_dir)
         self._update_last_download_label()
         self._run_lookup()
+
+    # ---------------------------------------------------------------- updates
+    def _set_check_updates(self, enabled: bool) -> None:
+        self.settings.check_updates = enabled
+        self._save_state()
+        if enabled:
+            self._check_updates_if_due()
+
+    def _check_updates_if_due(self) -> None:
+        if not self.settings.check_updates:
+            return
+        last = parse_timestamp(self.settings.updates_checked_at)
+        if last is None or datetime.now(timezone.utc) - last >= REFRESH_INTERVAL:
+            self.check_for_updates()
+
+    def check_for_updates(self, manual: bool = False) -> None:
+        if self._update_checker.running:
+            self._manual_update_check = self._manual_update_check or manual
+            return
+        self._manual_update_check = manual
+        self.check_updates_now_action.setEnabled(False)
+        self._update_checker.start()
+
+    def _on_update_checked(self, info: dict) -> None:
+        self.check_updates_now_action.setEnabled(True)
+        manual, self._manual_update_check = self._manual_update_check, False
+        if info.get("error"):
+            self._log(f"Update check failed: {info['error']}")
+            if manual:
+                QMessageBox.warning(self, "Update check failed",
+                                    f"Could not check for updates:\n{info['error']}")
+            return
+        self.settings.updates_checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._save_state()
+        version = info.get("version", "")
+        if not is_newer(version):
+            if manual:
+                QMessageBox.information(self, "No updates",
+                                        f"You have the latest version ({__version__}).")
+            return
+        if version == self.settings.skipped_version and not manual:
+            return
+        self._log(f"A new version is available: {version}")
+        self._prompt_update(version, info.get("url") or RELEASES_URL)
+
+    def _prompt_update(self, version: str, url: str) -> None:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Update available")
+        box.setText(f"DWW Launcher {version.lstrip('v')} is available. You have {__version__}.")
+        box.setInformativeText("Open the download page?")
+        download = box.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
+        skip = box.addButton("Skip This Version", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(download)
+        box.exec()
+        if box.clickedButton() is download:
+            open_url(url)
+        elif box.clickedButton() is skip:
+            self.settings.skipped_version = version
+            self._save_state()
+
+    # ------------------------------------------------------------ easter egg
+    def eventFilter(self, obj, event):
+        # Key presses reach the window (QWindow) once before they go to the focused widget.
+        if event.type() == QEvent.Type.KeyPress and isinstance(obj, QWindow):
+            self._note_typed(event.text())
+        return super().eventFilter(obj, event)
+
+    def _note_typed(self, text: str) -> None:
+        if not text or not text.isprintable():
+            return
+        self._typed = (self._typed + text.lower())[-32:]
+        if any(self._typed.endswith(word) for word in GANGSTA_WORDS):
+            self._typed = ""
+            self._unlock_gangsta()
+
+    def _unlock_gangsta(self) -> None:
+        self.settings.gangsta_unlocked = True
+        self._update_gangsta_unlocked()
+        self.gangsta_action.setChecked(True)
+        self._save_state()
+        open_url(GANGSTA_URL)
+
+    def _update_gangsta_unlocked(self) -> None:
+        unlocked = bool(self.settings.gangsta_unlocked)
+        self.gangsta_action.setVisible(unlocked)
+        self.gangsta_separator.setVisible(unlocked)
+
+    def set_gangsta_mode(self, enabled: bool) -> None:
+        self.settings.gangsta_mode = enabled
+        self._apply_gangsta(enabled)
+        self._save_state()
+
+    def _apply_gangsta(self, enabled: bool) -> None:
+        app = QApplication.instance()
+        family = gangsta_font_family()
+        if enabled:
+            if self._normal_font is None:
+                self._normal_font = QFont(app.font())
+            if family:
+                font = QFont(family)
+                size = self._normal_font.pointSizeF()
+                font.setPointSizeF(size * 1.3 if size > 0 else 12)  # the blackletter runs small
+                app.setFont(font)
+            icon = QIcon(str(GANGSTA_ICON))
+        else:
+            if self._normal_font is not None:
+                app.setFont(self._normal_font)
+                self._normal_font = None
+            icon = app_icon()
+        app.setWindowIcon(icon)
+        self.setWindowIcon(icon)
+        self._update_title()
 
     def _update_last_download_label(self) -> None:
         last = parse_timestamp(self.settings.sheets_downloaded_at)
@@ -1705,7 +1894,12 @@ class MainWindow(QMainWindow):
 
     def _set_current_profile(self, name: str | None) -> None:
         self.current_profile = name
-        self.setWindowTitle("DOOM WAD World Launcher" + (f" - {name}" if name else ""))
+        self._update_title()
+
+    def _update_title(self) -> None:
+        name = self.current_profile
+        base = GANGSTA_TITLE if self.settings.gangsta_mode else APP_TITLE
+        self.setWindowTitle(base + (f" - {name}" if name else ""))
 
     # ------------------------------------------------------ window & layout
     def _splits(self) -> dict[str, QSplitter]:
