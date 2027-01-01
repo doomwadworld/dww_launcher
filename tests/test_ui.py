@@ -2105,3 +2105,42 @@ def test_docked_browser_width_and_window_round_trip(qapp, tmp_path):
     assert w2.browser_dock.width() == panel
     assert abs(w2.width() - window_width) <= 2  # the main area keeps the width it had
     w2.close()
+
+
+def test_maximized_geometry_excludes_docked_browser(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QRect
+
+    s = Settings(demo_dir=str(tmp_path), auto_download=False, file_browser_visible=True, file_browser_width=500)
+    w = MainWindow(s)
+    w.show()
+    QApplication.processEvents()
+    normal = QRect(30, 40, w.width(), w.height())
+    monkeypatch.setattr(w, "isMaximized", lambda: True)
+    monkeypatch.setattr(w, "normalGeometry", lambda: normal)
+    geo = w._window_geometry()
+    assert geo[4] is True and geo[:2] == [30, 40]
+    assert geo[2] == max(normal.width() - w.browser_dock.width(), w.centralWidget().minimumSizeHint().width())
+    w.close()
+
+
+def test_wayland_keeps_saved_position(qapp, tmp_path, monkeypatch):
+    import dww_launcher.ui.main_window as mw
+
+    monkeypatch.setattr(mw, "is_wayland", lambda: True)
+    s = Settings(demo_dir=str(tmp_path), auto_download=False, window_geometry=[300, 200, 1200, 1100, False])
+    w = MainWindow(s)
+    assert (w.width(), w.height()) == (1200, 1100)  # the size is restored...
+    w.show()
+    QApplication.processEvents()
+    w._save_state()
+    assert s.window_geometry[:2] == [300, 200]  # ...and the position from an X11 session is kept, not 0, 0
+    w.close()
+
+    fresh = Settings(demo_dir=str(tmp_path), auto_download=False)
+    w2 = MainWindow(fresh)
+    w2.show()
+    w2._save_state()
+    assert fresh.window_geometry[:2] == [None, None]
+    w3 = MainWindow(fresh)  # a saved size without a position still restores
+    assert (w3.width(), w3.height()) == tuple(fresh.window_geometry[2:4])
+    w2.close()

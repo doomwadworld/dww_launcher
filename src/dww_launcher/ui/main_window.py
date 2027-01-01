@@ -223,6 +223,12 @@ class PwadList(QListWidget):
             super().dropEvent(event)
 
 
+def is_wayland() -> bool:
+    """Running as a native Wayland client (window positions can't be read or set)."""
+    app = QGuiApplication.instance()
+    return bool(app) and app.platformName().startswith("wayland")
+
+
 class SubmissionFileList(PwadList):
     """The files to zip for a submission. Additions are checked by the main window."""
 
@@ -523,7 +529,10 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.view_browser_action)
         view_menu.addSeparator()
         self.remember_window_action = QAction("Remember Window Size && Position", self, checkable=True)
-        self.remember_window_action.setToolTip("Reopen the window where and how big it was when you closed it")
+        self.remember_window_action.setToolTip(
+            "Reopen the window at the size it had when you closed it (maximized too)\n"
+            "and, except on Wayland, at the same place" if is_wayland() else
+            "Reopen the window where and how big it was when you closed it")
         self.remember_window_action.setChecked(True)
         view_menu.addAction(self.remember_window_action)
         self.remember_layout_action = QAction("Remember Layout", self, checkable=True)
@@ -1733,20 +1742,35 @@ class MainWindow(QMainWindow):
         return self.width()
 
     def _window_geometry(self) -> list:
+        """[x, y, width, height, maximized]; the width leaves out the docked file browser.
+
+        On Wayland, where programs can't know or choose their window's position, x and y keep
+        whatever was saved before (from an X11 session, say), or are None."""
         maximized = self.isMaximized()
-        g = self.normalGeometry() if maximized and self.normalGeometry().isValid() else self.geometry()
-        width = g.width() if maximized else self._content_width()
-        return [g.x(), g.y(), width, g.height(), maximized]
+        if maximized and self.normalGeometry().isValid():
+            g = self.normalGeometry()
+            width = g.width()
+            if self.browser_dock.isVisible() and not self.browser_dock.isFloating():
+                width = max(width - self.browser_dock.width(), self.centralWidget().minimumSizeHint().width())
+        else:
+            g = self.geometry()
+            width = self._content_width()
+        x, y = g.x(), g.y()
+        if is_wayland():
+            old = self.settings.window_geometry
+            x, y = (old[0], old[1]) if isinstance(old, list) and len(old) == 5 else (None, None)
+        return [x, y, width, g.height(), maximized]
 
     def _restore_window_geometry(self) -> None:
         geo = self.settings.window_geometry if self.settings.remember_window else None
-        if not (isinstance(geo, list) and len(geo) == 5 and all(isinstance(v, int) for v in geo[:4])):
+        if not (isinstance(geo, list) and len(geo) == 5 and all(isinstance(v, int) for v in geo[2:4])):
             return
         x, y, w, h, maximized = geo
         if w < 200 or h < 200:
             return
-        rect = QRect(x, y, w, h)
-        screen = QGuiApplication.screenAt(rect.center())
+        has_position = isinstance(x, int) and isinstance(y, int) and not is_wayland()
+        rect = QRect(x if has_position else 0, y if has_position else 0, w, h)
+        screen = QGuiApplication.screenAt(rect.center()) if has_position else None
         if screen is not None:  # only where a screen still is
             self.setGeometry(self._fit_to(rect, screen.availableGeometry()))
         else:
